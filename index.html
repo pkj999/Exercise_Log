@@ -213,6 +213,16 @@ svg { flex-shrink: 0; }
 .rep-top { color: var(--accent); font-weight: 700; }
 .prev-line { font-size: 13px; color: var(--muted); margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .card.routine .btn-block { margin-bottom: 0; }
+.arch-toggle { display: flex; align-items: center; gap: 8px; width: 100%; margin: 20px 0 8px; padding: 12px 14px; border-radius: 12px; background: var(--card-2); color: var(--muted); font-size: 14px; font-weight: 700; text-align: left; }
+.arch-toggle > span { flex: 1; }
+.arch-toggle .count { font-weight: 600; margin-left: 2px; }
+.arch-list { padding: 0; overflow: hidden; }
+.arch-row { display: flex; align-items: center; gap: 8px; padding: 10px 6px 10px 14px; border-top: 1px solid var(--line); }
+.arch-row:first-child { border-top: 0; }
+.arch-row .list-main { flex: 1; min-width: 0; text-align: left; padding: 2px 0; }
+.arch-row .list-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arch-row .list-main small { display: block; font-size: 12px; color: var(--muted); }
+.arch-tag { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: var(--card-2); color: var(--muted); font-size: 12px; font-weight: 700; vertical-align: 1px; }
 .card.resume { display: flex; align-items: center; gap: 12px; border-color: var(--accent); }
 .pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 var(--good); animation: pulse 1.6s infinite; flex-shrink: 0; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(31,168,99,.5); } 100% { box-shadow: 0 0 0 10px rgba(31,168,99,0); } }
@@ -491,7 +501,7 @@ svg { flex-shrink: 0; }
  *
  * [데이터 구조]  (STORAGE_KEY 하나에 전부 저장)
  *   exercises = [{ id, name, muscle, type, uni }]   type: wr(무게×횟수) r(횟수) t(시간) dt(거리+시간), uni: 한쪽씩 하는 종목(볼륨 ×2, 있을 때만)
- *   routines  = [{ id, name, fav, exercises: [Block] }]   fav: 즐겨찾기(운동 탭 맨 위에 표시)
+ *   routines  = [{ id, name, fav, arch, exercises: [Block] }]   fav: 즐겨찾기(운동 탭 맨 위에 표시), arch: 보관(운동 탭 아래 보관함으로, 있을 때만)
  *   workouts  = [{ id, name, routineId, start, end, note, exercises: [Block] }]   start/end = ms
  *   Block     = { exId, note, rest, ss, sets: [Set] }   ss: 슈퍼세트 묶음 id (바로 붙어 있는 같은 ss 종목끼리 한 묶음, 없으면 '')
  *   Set       = { t, w, r, s, d, m }   t: n(일반) w(워밍업) d(드롭) f(실패), m: 세트 메모(있을 때만)
@@ -503,7 +513,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 16;
+var APP_VERSION = 17;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -809,7 +819,9 @@ function normalize(o) {
     return x;
   });
   d.routines = (Array.isArray(o.routines) ? o.routines : []).filter(Boolean).map(function (r) {
-    return { id: String(r.id || uid()), name: String(r.name || '루틴').slice(0, 40), fav: !!r.fav, exercises: (r.exercises || []).map(cleanBlock), u: num(r.u) || 0 };
+    var x = { id: String(r.id || uid()), name: String(r.name || '루틴').slice(0, 40), fav: !!r.fav, exercises: (r.exercises || []).map(cleanBlock), u: num(r.u) || 0 };
+    if (r.arch) x.arch = true;   // 보관한 루틴만 — 기존 루틴 모양이 바뀌면 동기화가 전부 '수정됨'으로 봄
+    return x;
   });
   d.workouts = (Array.isArray(o.workouts) ? o.workouts : []).filter(function (w) { return w && num(w.start); }).map(function (w) {
     return {
@@ -1017,6 +1029,7 @@ var ICONS = {
   unlink: '<path d="M15.5 12.5l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M8.5 11.5l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1M4 4l16 16"/>',
   flame: '<path d="M12 21c-3.9 0-7-2.8-7-6.6 0-3 2-5.1 3.6-6.8.4 1.7 1.3 2.8 2.4 3.3C11 7.2 12.8 4.6 15 3c-.3 2.6.7 4.4 2 6 1.2 1.4 2 3 2 5.2C19 18.1 15.9 21 12 21z"/>',
   merge: '<path d="M6 4v5a6 6 0 0 0 6 6h0a6 6 0 0 1 6 6M18 4v5a6 6 0 0 1-3 5.2"/><path d="M3 7l3-3 3 3M15 7l3-3 3 3"/>',
+  archive: '<rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-10M10 12.5h4"/>',
   refresh: '<path d="M21 4v6h-6"/><path d="M3 20v-6h6"/><path d="M5.5 9a8 8 0 0 1 13.2-3L21 10M3 14l2.3 4A8 8 0 0 0 18.5 15"/>'
 };
 function icon(name, size) {
@@ -2362,6 +2375,7 @@ function saveRoutine(ed, page) {
   var r = { id: o.id, name: name, fav: !!o.fav, exercises: tidySS(o.exercises.filter(function (b) { return exById(b.exId); }).map(function (b) {
     return blockCopy(b, b.sets.map(cleanSet));
   })) };
+  if (o.arch) r.arch = true;
   var idx = data.routines.findIndex(function (x) { return x.id === r.id; });
   if (idx >= 0) data.routines[idx] = r; else data.routines.push(r);
   save();
@@ -2634,23 +2648,39 @@ function routineSummary(b) {
   else val = range(ws.map(function (x) { return x.d; }), function (v) { return fmtNum(v) + 'km'; }) || range(ws.map(function (x) { return x.s; }), fmtDur);
   return val ? head + ' · ' + val : head;
 }
+// 루틴 보관 켜고 끄기 — 지금 안 쓰는 루틴(예: 옛 헬스장 루틴)을 운동 탭 아래 보관함으로 치운다.
+// 기록·성장 추이는 그대로 남고, 보관함이나 상세 화면에서 바로 시작할 수도 있다. 보관하면 즐겨찾기는 풀린다.
+function setRoutineArch(r, on) {
+  if (on) { r.arch = true; r.fav = false; } else delete r.arch;
+}
+function toggleRoutineArch(r, page) {
+  var on = !r.arch, wasFav = r.fav;
+  function redraw() { refreshTab(); if (page && pages.indexOf(page) >= 0) page.render(); }
+  setRoutineArch(r, on); save(); redraw();
+  toast(on ? '\u2018' + r.name + '\u2019 루틴을 보관했어요' : '\u2018' + r.name + '\u2019 루틴을 보관함에서 꺼냈어요', 0, {
+    label: '되돌리기', fn: function () { setRoutineArch(r, !on); r.fav = wasFav; save(); redraw(); }
+  });
+}
 // 루틴 ⋯ 메뉴 — 운동 탭 카드와 루틴 상세에서 같이 쓴다 (page: 상세에서 열었을 때)
 function routineMenu(routine, page) {
-  actionSheet(routine.name, [
-    { label: routine.fav ? '즐겨찾기 해제' : '즐겨찾기', icon: routine.fav ? 'starf' : 'star', onClick: function () { toggleRoutineFav(routine, page); } },
+  // 보관한 루틴은 즐겨찾기 대상이 아니므로 그 항목을 뺀다 (꺼내면 다시 보임)
+  actionSheet(routine.name, (routine.arch ? [] : [
+    { label: routine.fav ? '즐겨찾기 해제' : '즐겨찾기', icon: routine.fav ? 'starf' : 'star', onClick: function () { toggleRoutineFav(routine, page); } }
+  ]).concat([
     { label: '수정', icon: 'edit', onClick: function () { openEditor('routine', routine); } },
     { label: '복제', icon: 'copy', onClick: function () {
-      var c = clone(routine); c.id = uid(); c.fav = false; c.name = (routine.name + ' 사본').slice(0, 40);
+      var c = clone(routine); c.id = uid(); c.fav = false; delete c.arch;   // 사본은 보관함 밖(쓰는 루틴)으로 c.name = (routine.name + ' 사본').slice(0, 40);
       data.routines.splice(data.routines.indexOf(routine) + 1, 0, c); save(); refreshTab();
       toast('\u2018' + c.name + '\u2019을 만들었어요');
     } },
+    { label: routine.arch ? '보관 해제' : '보관하기', icon: 'archive', onClick: function () { toggleRoutineArch(routine, page); } },
     { label: '삭제', icon: 'trash', danger: true, onClick: function () {
       confirmSheet('\u2018' + routine.name + '\u2019 루틴을 삭제할까요? 운동 기록은 지워지지 않습니다.', '삭제', function () {
         data.routines = data.routines.filter(function (r) { return r !== routine; }); save();
         if (page) closePage(1, function () { toast('삭제했습니다'); }); else refreshTab();
       });
     } }
-  ]);
+  ]));
 }
 // 루틴 상세 — 시작하지 않고도 어떤 종목을 어떻게 하는지(세트·무게·휴식·메모, 지난 기록) 확인
 // ---------- 성장 추이 공통 (종목 상세 그래프 · 루틴 성장 추이) ----------
@@ -2793,7 +2823,7 @@ function openRoutineDetail(id) {
     data.workouts.forEach(function (w) { if (w.routineId === r.id && w.start > last) last = w.start; });
     var h = pageHeader({ title: '루틴', right: '<button class="icon-btn" data-r="menu" aria-label="메뉴">' + icon('more', 20) + '</button>' }) +
       '<div class="page-body"><h2 class="detail-title">' + (r.fav ? '<span class="fav-mark">' + icon('starf', 18) + '</span>' : '') + esc(r.name) + '</h2>' +
-      '<p class="meta">종목 ' + r.exercises.length + '개' + (last ? ' · 마지막 ' + fmtKoDate(last) : '') + '</p>' +
+      '<p class="meta">' + (r.arch ? '<span class="arch-tag">' + icon('archive', 12) + '보관됨</span>' : '') + '종목 ' + r.exercises.length + '개' + (last ? ' · 마지막 ' + fmtKoDate(last) : '') + '</p>' +
       routineGrowthHtml(r) +
       (data.settings.prefillPrev ? '<p class="hint left">시작하면 각 세트가 아래 \u2018지난번\u2019 값으로 채워져요. 설정에서 루틴 값으로 바꿀 수 있어요.</p>' : '');
     r.exercises.forEach(function (b, bi) {
@@ -2859,14 +2889,15 @@ function workoutTabHtml() {
   } else {
     h += '<button class="btn btn-primary btn-block btn-lg" data-a="start-empty">' + icon('plus', 20) + '빈 운동 시작</button>';
   }
-  h += '<div class="sec-head"><h2 class="sec-title">루틴 <span class="count">' + data.routines.length + '</span></h2>' +
+  var live = data.routines.filter(function (r) { return !r.arch; }), arch = data.routines.filter(function (r) { return r.arch; });
+  h += '<div class="sec-head"><h2 class="sec-title">루틴 <span class="count">' + live.length + '</span></h2>' +
     '<button class="btn btn-ghost btn-sm" data-a="new-routine">' + icon('plus', 15) + '새 루틴</button></div>';
-  if (!data.routines.length) {
-    h += '<div class="empty">' + icon('list', 30) + '<p>자주 하는 운동 구성을 루틴으로 만들어 두면<br>한 번에 불러와서 시작할 수 있어요.</p>' +
-      '<button class="btn btn-secondary" data-a="new-routine">첫 루틴 만들기</button></div>';
+  if (!live.length) {
+    h += '<div class="empty">' + icon('list', 30) + '<p>' + (arch.length ? '쓰는 루틴이 없어요. 보관함에서 꺼내거나<br>새 루틴을 만들어 보세요.' : '자주 하는 운동 구성을 루틴으로 만들어 두면<br>한 번에 불러와서 시작할 수 있어요.') + '</p>' +
+      '<button class="btn btn-secondary" data-a="new-routine">' + (arch.length ? '새 루틴 만들기' : '첫 루틴 만들기') + '</button></div>';
   }
   // 즐겨찾기한 루틴을 맨 위에 — 둘 다 있을 때만 구분 제목을 단다
-  var favs = data.routines.filter(function (r) { return r.fav; }), rest = data.routines.filter(function (r) { return !r.fav; });
+  var favs = live.filter(function (r) { return r.fav; }), rest = live.filter(function (r) { return !r.fav; });
   var split = favs.length && rest.length;
   favs.concat(rest).forEach(function (r, i) {
     if (split && i === 0) h += '<h3 class="month-head">' + icon('starf', 13) + ' 즐겨찾기</h3>';
@@ -2884,8 +2915,23 @@ function workoutTabHtml() {
       '</div><p class="meta">종목 ' + r.exercises.length + '개' + (last ? ' · 마지막 ' + fmtKoDate(last) : '') + '<span class="more-link">자세히' + icon('right', 13) + '</span></p></button>' +
       '<button class="btn btn-primary btn-block" data-a="start-routine">' + icon('play', 14) + '루틴 시작</button></div>';
   });
+  // 보관함 — 접어 두고, 펼치면 이름·마지막 날짜만 짧게 (누르면 상세, 꺼내기 버튼)
+  if (arch.length) {
+    h += '<button class="arch-toggle" data-a="arch-toggle" aria-expanded="' + archOpen + '">' + icon('archive', 16) + '<span>보관한 루틴 <span class="count">' + arch.length + '</span></span>' + icon(archOpen ? 'up' : 'down', 16) + '</button>';
+    if (archOpen) {
+      h += '<div class="card arch-list">' + arch.map(function (r) {
+        var last = 0;
+        data.workouts.forEach(function (w) { if (w.routineId === r.id && w.start > last) last = w.start; });
+        return '<div class="arch-row" data-rid="' + r.id + '"><button class="list-main" data-a="open-routine"><b>' + esc(r.name) + '</b>' +
+          '<small>종목 ' + r.exercises.length + '개' + (last ? ' · 마지막 ' + fmtKoDate(last) : '') + '</small></button>' +
+          '<button class="btn btn-secondary btn-sm" data-a="routine-unarch">꺼내기</button>' +
+          '<button class="icon-btn" data-a="routine-menu" aria-label="루틴 메뉴">' + icon('more', 20) + '</button></div>';
+      }).join('') + '</div><p class="hint left">보관해도 운동 기록과 성장 추이는 그대로 남아요. 루틴을 눌러 상세에서 바로 시작할 수도 있어요.</p>';
+    }
+  }
   return h;
 }
+var archOpen = false;   // 운동 탭 보관함 펼침 (이 화면에서만 기억)
 
 // ---------- 기록 탭 ----------
 function weekStart(ms) {
@@ -3525,6 +3571,8 @@ $('view').addEventListener('click', function (e) {
     case 'start-routine': if (routine) startWorkout(routine); break;
     case 'routine-fav': if (routine) toggleRoutineFav(routine); break;
     case 'routine-menu': if (routine) routineMenu(routine); break;
+    case 'routine-unarch': if (routine) toggleRoutineArch(routine); break;
+    case 'arch-toggle': archOpen = !archOpen; refreshTab(); break;
     case 'open-routine': if (routine) openRoutineDetail(routine.id); break;
     case 'open-workout': openWorkoutDetail(b.getAttribute('data-wid')); break;
     case 'add-past': openEditor('edit', null, { date: histDay }); break;
