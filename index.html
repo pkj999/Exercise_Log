@@ -170,7 +170,7 @@ svg { flex-shrink: 0; }
 /* 보이는 크기는 그대로 두고 누르는 범위만 넓힌다 */
 .switch::before, button.set-badge::before { content: ''; position: absolute; inset: -7px; }
 .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
-.switch.on { background: var(--good); }
+.switch.on { background: var(--accent); }
 .switch.on::after { transform: translateX(20px); }
 .badge { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 999px; }
 .badge.ok { background: var(--good-soft); color: var(--good); }
@@ -220,6 +220,9 @@ svg { flex-shrink: 0; }
 /* ---------- 기록 탭 ---------- */
 .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
 .stat-grid.four { grid-template-columns: repeat(4, 1fr); }
+.stat-grid.two { grid-template-columns: repeat(2, 1fr); }
+.stat-grid.two .stat { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+.stat-grid.two .stat small:first-child { flex-basis: 100%; }
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-width: 0; }
 .stat small { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .stat b { display: block; font-size: 17px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
@@ -271,7 +274,7 @@ svg { flex-shrink: 0; }
 .pr { color: var(--gold) !important; font-weight: 700; display: inline-flex; align-items: center; gap: 3px; font-size: 13px; }
 .wk-lines { border-top: 1px solid var(--line); padding-top: 8px; }
 .wk-line { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; padding: 2px 0; }
-.wk-line span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-line span:first-child { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: keep-all; overflow-wrap: anywhere; }
 .wk-line span:last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
 /* ---------- 상세 / 페이지 ---------- */
@@ -300,6 +303,7 @@ svg { flex-shrink: 0; }
 .cdot.pf::after { background: var(--accent); }
 .cdot.po::after { background: var(--card); }
 .mv-label { position: absolute; top: -2px; transform: translateX(4px); font-size: 10px; color: var(--muted); white-space: nowrap; }
+.mv-label.left { transform: translateX(calc(-100% - 4px)); }
 .spark .pf { fill: currentColor; opacity: .45; } .spark .po { fill: var(--card); stroke: currentColor; stroke-width: 1.2; opacity: .55; }
 .gr-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); margin: 8px 0 0; }
 .gr-legend span { display: inline-flex; align-items: center; gap: 4px; }
@@ -499,8 +503,8 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 15;
-var APP_BUILD_DATE = '2026-11-27';
+var APP_VERSION = 16;
+var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
 var ACTIVE_KEY = 'exercise-log-active';
@@ -1398,6 +1402,11 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
     // 끝난 뒤에 이어서 실행되도록 큐로 순서를 강제한다 — 화면/로컬 반영은 이미 즉시 끝나
     // 있으므로 사용자 입장에서 느려지는 건 없고, 뒤에서 GitHub에 순서대로 쌓이기만 한다.
     var ghWriteQueue = Promise.resolve();
+    // 저장 순번 — 빠르게 연달아 저장하면 앞선 저장이 끝날 때 '못 올린 변경 있음' 표시를 지우고 로컬 사본을
+    // 예전 내용으로 되돌려, 뒤 저장이 실패하면 그 변경이 사라질 수 있었다(ver.16에서 재현·수정).
+    // 그래서 표시·사본은 가장 최근 저장이 올라갔을 때만 정리하고, 이미 더 새 저장이 줄 서 있으면 앞선 저장은 건너뛴다.
+    var ghWriteSeq = 0;
+    var ghLastWritten = null;   // 이 세션에서 GitHub에 마지막으로 올린(=지금 서버에 있는) 내용
     function queueGhWrite(fn) {
       var result = ghWriteQueue.then(fn, fn);
       ghWriteQueue = result.catch(function () {});
@@ -1422,6 +1431,7 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
         return ghGetData(cfg).then(function (r) {
           if (r.value == null) return baseStore.get(k);
           ghSha = r.sha;
+          ghLastWritten = r.value;
           try { window.localStorage.setItem(GH_CACHE_KEY, r.value); window.localStorage.setItem(GH_SYNC_AT_KEY, String(Date.now())); } catch (e) {}
           return { key: k, value: r.value };
         }).catch(function (err) {
@@ -1440,21 +1450,33 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
         // 끝나면(그 사이 앱이 꺼지거나 오프라인이 되는 경우 포함) 이 표시가 남아있어서,
         // 다음에 GitHub에서 다시 읽어올 때 이 변경사항이 예전 것으로 취급되어 사라지지 않는다.
         try { window.localStorage.setItem(GH_PENDING_KEY, '1'); } catch (e) {}
+        var mySeq = ++ghWriteSeq;
         function markWritten(final) {
+          ghLastWritten = final;
+          try { window.localStorage.setItem(GH_SYNC_AT_KEY, String(Date.now())); } catch (e) {}
+          if (mySeq !== ghWriteSeq) return;   // 뒤에 더 새 저장이 있으면 표시·사본은 그 저장이 정리한다
           try { window.localStorage.setItem(GH_CACHE_KEY, final); } catch (e) {}
-          try { window.localStorage.setItem(GH_CACHE_AT_KEY, String(Date.now())); window.localStorage.setItem(GH_SYNC_AT_KEY, String(Date.now())); } catch (e) {}
+          try { window.localStorage.setItem(GH_CACHE_AT_KEY, String(Date.now())); } catch (e) {}
           try { window.localStorage.removeItem(GH_PENDING_KEY); } catch (e) {}
         }
         return queueGhWrite(function () {
+          // 이미 더 새 저장이 줄 서 있으면 이 저장은 건너뛴다 — 새 저장이 이 내용까지 담고 있다
+          if (mySeq !== ghWriteSeq) return { key: k, value: v };
           // 덮어쓰지 않고 합쳐서 올린다 (예전엔 충돌 시 이 기기 내용으로 그대로 덮어써서, 다른 기기가 먼저
           // 저장한 기록이 사라졌다 — 실제로 재현됨).
           //  · 이 세션에서 GitHub를 한 번도 못 읽었으면(ghSha 없음: 새 기기·불러오기 실패·못 올린 변경 보관 중)
           //    먼저 GitHub 내용을 받아 합친 뒤 올린다 — 빈 화면에서 저장해 전체 기록을 덮어쓰던 사고 방지
           //  · 올리다 충돌(409/422: 그 사이 다른 기기가 저장)하면 최신 내용을 받아 다시 합쳐서 최대 3번 시도
           var cur = v;
+          // 앞선 저장이 GitHub 내용을 합쳐 올렸다면 이 내용(그 전에 만들어짐)에는 그 몫이 빠져 있을 수 있다 — 서버에 있는 내용과 한 번 더 합친다
+          if (ghLastWritten && ghLastWritten !== cur && window.syncHooks) {
+            var m0 = syncHooks.merge(cur, ghLastWritten);
+            if (m0 !== cur) { cur = m0; syncHooks.applied(cur); }
+          }
           function fetchAndMerge() {
             return ghGetData(cfg).then(function (r) {
               ghSha = r.sha;
+              if (r.value) ghLastWritten = r.value;
               if (r.value) {
                 var merged = window.syncHooks ? syncHooks.merge(cur, r.value) : cur;
                 if (merged !== cur) { cur = merged; if (window.syncHooks) syncHooks.applied(cur); }
@@ -1490,6 +1512,7 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
         return queueGhWrite(function () {
           return ghGetData(cfg).then(function (r) {
             ghSha = r.sha;
+            if (r.value) ghLastWritten = r.value;
             if (r.value) { try { window.localStorage.setItem(GH_CACHE_KEY, r.value); window.localStorage.setItem(GH_SYNC_AT_KEY, String(Date.now())); } catch (e) {} }
             return r;
           });
@@ -2567,10 +2590,12 @@ function refreshTab() {
   else if (currentTab === 'exercises') { v.innerHTML = exercisesTabHtml(); renderExList(); }
   else v.innerHTML = settingsTabHtml();
   fitText(v);
+  refreshChrome();
 }
 // 진행 중인 운동 미니 바 (탭 화면 위에서만 보임)
 function refreshChrome() {
-  var show = !!active && !pages.some(function (p) { return p.isLive; });
+  // 운동 탭 맨 위에 '진행 중' 카드가 있으므로, 운동 탭(위에 열린 화면 없음)에서는 아래 바를 숨긴다
+  var show = !!active && !pages.some(function (p) { return p.isLive; }) && (currentTab !== 'workout' || pages.length > 0);
   $('minibar').hidden = !show;
   if (show) $('minibar-name').textContent = active.name;
   tickTimers();
@@ -2829,7 +2854,8 @@ function workoutTabHtml() {
     (st0.cur && !st0.thisWeek ? '<p class="hint left streak-hint">이번 주에 한 번 운동하면 ' + (st0.cur + 1) + '주 연속이 돼요.</p>' : '');
   if (active) {
     h += '<button class="card resume" data-a="resume"><span class="pulse"></span><span class="list-main"><b>' + esc(active.name) + '</b>' +
-      '<small>진행 중 · <span class="js-elapsed"></span></small></span>' + icon('right', 18) + '</button>';
+      '<small>진행 중 · <span class="js-elapsed"></span><span class="js-restbar" hidden> · 휴식 <span class="js-resttime">0:00</span></span></small></span>' +
+      '<span class="minibar-go">이어하기</span></button>';
   } else {
     h += '<button class="btn btn-primary btn-block btn-lg" data-a="start-empty">' + icon('plus', 20) + '빈 운동 시작</button>';
   }
@@ -2880,11 +2906,11 @@ function historyTabHtml() {
     '<button role="tab" aria-selected="' + (histView === 'stats') + '" class="' + (histView === 'stats' ? 'on' : '') + '" data-a="hist-view" data-v="stats">통계</button></div>';
   if (histView === 'stats') {
     var sk = weekStreak();
-    h += '<div class="stat-grid four">' +
-      '<div class="stat"><small>이번 주</small><b>' + thisWeek.length + '회</b></div>' +
+    h += '<div class="stat-grid two">' +
+      '<div class="stat"><small>이번 주 운동</small><b>' + thisWeek.length + '회</b></div>' +
       '<div class="stat"><small>이번 주 볼륨</small><b>' + fmtVolBig(weekVol) + '</b></div>' +
       '<div class="stat"><small>이번 주 시간</small><b>' + (weekDur > 0 ? fmtDur(weekDur) : '—') + '</b></div>' +
-      '<div class="stat"><small>연속</small><b>' + sk.cur + '주</b><small>최장 ' + sk.best + '주</small></div></div>';
+      '<div class="stat"><small>연속</small><b>' + sk.cur + '주</b><small>· 최장 ' + sk.best + '주</small></div></div>';
     h += dayChartHtml();
     h += muscleSetsHtml();
     h += '<div class="card"><div class="card-head"><b>주간 볼륨</b><small class="muted">최근 12주 · 막대를 누르면 그 주로</small></div>' + weeklyChart() + '</div>';
@@ -3280,7 +3306,8 @@ function trendChart(sr, metric) {
   sr.moves.forEach(function (m) {
     if (m > t0 && m <= t1) {
       svg += '<line x1="' + X(m).toFixed(1) + '" x2="' + X(m).toFixed(1) + '" y1="0" y2="' + H + '" class="mv" vector-effect="non-scaling-stroke"/>';
-      labels += '<span class="mv-label" style="left:' + (X(m) / W * 100) + '%">헬스장 이동</span>';
+      // 오른쪽 절반에 있으면 선 왼쪽에 붙인다 — 오른쪽 위 눈금 글자(최댓값)와 겹치지 않게
+      labels += '<span class="mv-label' + (X(m) / W > 0.5 ? ' left' : '') + '" style="left:' + (X(m) / W * 100) + '%">헬스장 이동</span>';
     }
   });
   var segs = {};
