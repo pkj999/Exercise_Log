@@ -309,6 +309,32 @@ let BASE = '';
     });
     await ctx.close();
   }
+  if (FIX) {
+    const { ctx, p } = await newPage(browser, fixture, { label: '목표달성' });
+    page = p;
+    await check('운동 중 목표 달성 표시: 상한 채운 세트 표시, 모두 채우면 "다음엔 무게 올리기"', async () => {
+      await p.locator('.card.routine', { has: p.locator('.card-head b', { hasText: 'A · 상체' }) }).locator('[data-a="start-routine"]').click();
+      await p.waitForTimeout(400);
+      const blk = p.locator('.page.in section.block').nth(0);
+      const hits = () => blk.evaluate((b) => Array.from(b.querySelectorAll('.set-row[data-s]')).map((r) => r.classList.contains('hit') ? 1 : 0).join(''));
+      await blk.locator('[data-e="check"]').nth(0).click(); await p.waitForTimeout(150);   // 워밍업 40×10
+      await blk.locator('[data-e="check"]').nth(1).click(); await p.waitForTimeout(150);   // 60×12
+      eq(await hits(), '0100', '상한 채운 세트 표시');
+      eq(await blk.locator('.goal-done').count(), 0, '아직 다 안 했는데 달성 줄');
+      await blk.locator('[data-e="check"]').nth(2).click(); await p.waitForTimeout(150);
+      await blk.locator('[data-e="check"]').nth(3).click(); await p.waitForTimeout(200);
+      eq(await hits(), '0111', '세 세트 모두 표시');
+      const txt = await blk.locator('.goal-done').innerText();
+      assert(txt.includes('모든 세트 12회 달성') && txt.includes('다음엔 62.5kg × 8회'), '달성 줄 문구: ' + txt);
+      await shot(p, 'goal-done');
+      await blk.locator('.set-row[data-s="3"] [data-k="r"]').fill('10'); await p.waitForTimeout(150);
+      eq(await hits(), '0110', '횟수를 고치면 표시가 풀림');
+      eq(await blk.locator('.goal-done').count(), 0, '횟수를 고쳤는데 달성 줄이 남음');
+      await blk.locator('[data-bn]').fill('메인'); await p.waitForTimeout(150);
+      eq(await hits(), '0000', '목표 범위를 지우면 표시도 사라짐');
+    });
+    await ctx.close();
+  }
 
   // ===== 루틴·제안 =====
   if (FIX) {
