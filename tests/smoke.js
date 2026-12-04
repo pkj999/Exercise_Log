@@ -518,6 +518,32 @@ let BASE = '';
     console.log('\n[데이터]');
     const { ctx, p } = await newPage(browser, fixture, { label: '데이터' });
     page = p;
+    await check('기록 달력: 첫 주·마지막 주를 앞뒤 달 날짜로 채우고, 눌러서 그날 기록 보기', async () => {
+      await tab(p, 'history');
+      const r = await p.evaluate(() => {
+        // 1일이 월요일이 아닌 달(오늘부터 거꾸로)을 골라, 첫 칸(지난달 날짜)에 운동 하나를 넣는다
+        const d = new Date(); d.setDate(1);
+        while (d.getDay() === 1) d.setMonth(d.getMonth() - 1);
+        const first = (d.getDay() + 6) % 7, cell0 = new Date(d.getFullYear(), d.getMonth(), 1 - first, 12);
+        const w = JSON.parse(JSON.stringify(sortedWorkouts()[0]));
+        w.id = 'cal-test'; w.name = '달력 점검'; w.end = cell0.getTime() + (w.end - w.start); w.start = cell0.getTime();
+        data.workouts.push(w);
+        calMonth = new Date(d); histDay = null; refreshTab();
+        const btns = Array.from(document.querySelectorAll('[data-a="cal-day"]'));
+        const last = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+        return { key: fmtDate(cell0), n: btns.length, firstD: btns[0].getAttribute('data-d'), lastD: btns[btns.length - 1].getAttribute('data-d'),
+          lastDow: (last.getDay() + 6) % 7, monthLast: fmtDate(last), cls: btns[0].className };
+      });
+      eq(r.n % 7, 0, '칸 수가 7의 배수');
+      eq(r.firstD, r.key, '첫 칸이 지난달 날짜');
+      assert(r.cls.includes('out') && r.cls.includes('has'), '지난달 운동한 날 표시: ' + r.cls);
+      if (r.lastDow < 6) assert(r.lastD > r.monthLast, '마지막 주가 다음 달 날짜로 채워지지 않음: ' + r.lastD);
+      else eq(r.lastD, r.monthLast, '마지막 칸');
+      await p.click('[data-a="cal-day"][data-d="' + r.key + '"]'); await p.waitForTimeout(200);
+      assert((await p.locator('#view').innerText()).includes('달력 점검'), '지난달 날짜를 눌러도 그날 기록이 안 보임');
+      await shot(p, 'calendar-spill');
+      await p.evaluate(() => { data.workouts = data.workouts.filter((w) => w.id !== 'cal-test'); histDay = null; calMonth = new Date(); calMonth.setDate(1); refreshTab(); });
+    });
     await check('선택 필드(uni·ss·m·arch)는 값이 있을 때만 저장', async () => {
       await p.evaluate(() => { data.settings.rest = 95; save(); });
       const d = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
