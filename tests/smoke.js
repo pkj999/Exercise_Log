@@ -403,7 +403,74 @@ let BASE = '';
       assert((await p.locator('.page.in .rep-card').innerText()).includes('지금 헬스장 기록이 아직 없어'), '예전 기록만 있다는 안내가 없음');
       await p.evaluate(() => closePage()); await p.waitForTimeout(300);
     });
+    await check('종목 상세 위쪽 숫자도 [지금 헬스장 | 전체] 기준을 따름', async () => {
+      const stats = () => p.locator('.page.in .stat-grid').first().innerText().then((t) => t.replace(/\s+/g, ' '));
+      await p.evaluate(() => openExerciseDetail('e1')); await p.waitForTimeout(300);
+      const cur = await stats();
+      await p.click('.page.in [data-x="rep-gym"][data-v="all"]'); await p.waitForTimeout(200);
+      const all = await stats();
+      const cnt = (t) => +((t.match(/운동 횟수 (\d+)회/) || [])[1]);
+      assert(cnt(all) > cnt(cur), '전체의 운동 횟수가 더 많아야 함: ' + cur + ' / ' + all);
+      assert(all.includes('최고 무게 70kg') && !cur.includes('최고 무게 70kg'), '예전 70kg가 기준에 따라 바뀌지 않음: ' + cur + ' / ' + all);
+      await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+    });
+    await check('종목 선택: 무게×횟수 표시 생략, 예전 헬스장·안 쓴 종목은 아래로', async () => {
+      await p.evaluate(() => openPicker({ multi: true, onPick: function () {} })); await p.waitForTimeout(300);
+      const smalls = await p.locator('.page.in .list-row small').allInnerTexts();
+      assert(!smalls.some((x) => x.includes('무게 × 횟수')), '무게 × 횟수가 보임');
+      const order = await p.evaluate(() => Array.from(document.querySelectorAll('.page.in .list-row b, .page.in .month-head')).map((x) => x.classList.contains('month-head') ? '|' : x.textContent));
+      const cut = order.indexOf('|');
+      assert(cut > 0 && order.slice(cut).includes('바벨로우') && order.slice(cut).includes('케이블크로스오버') && !order.slice(0, cut).includes('바벨로우'), '구분이 잘못됨: ' + order.join(','));
+      await p.fill('.page.in .search input', '로우'); await p.waitForTimeout(200);
+      eq(await p.locator('.page.in .month-head').count(), 0, '검색 중 구분 제목');
+      await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+    });
+    await check('부위별 세트 시트에서 종목을 누르면 종목 상세', async () => {
+      await tab(p, 'history');
+      await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(150);
+      const btn = p.locator('[data-a="ms-row"]').filter({ hasText: '가슴' }).first();
+      await btn.click(); await p.waitForTimeout(250);
+      const item = p.locator('#sheet-box .sheet-item').first();
+      const name = (await item.innerText()).split(' — ')[0].trim();
+      await item.click(); await p.waitForTimeout(400);
+      eq(await p.locator('.page.in').count(), 1, '종목 상세가 안 열림');
+      assert((await p.locator('.page.in .page-head').innerText()).includes(name), name + ' 상세가 아님');
+      await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+      await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
+    });
+    await check('운동 기록 상세 요약 카드는 2×2', async () => {
+      await p.locator('[data-a="open-workout"]').first().click(); await p.waitForTimeout(300);
+      eq(await p.locator('.page.in .stat-grid.two').count(), 1, 'stat-grid two');
+      await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+    });
+    await check('지우기 확인 문구: 기기 저장이면 백업 안내', async () => {
+      await tab(p, 'settings');
+      await p.click('[data-a="wipe"]'); await p.waitForTimeout(250);
+      assert((await p.locator('#sheet-box').innerText()).includes('백업'), '백업 안내가 없음');
+      await p.evaluate(() => hideSheet()); await p.waitForTimeout(250);
+    });
     await ctx.close();
+    {
+      const { ctx, p } = await newPage(browser, fixture, { label: '360' });
+      page = p;
+      await p.setViewportSize({ width: 360, height: 760 });
+      await check('360px: 다음 목표 줄이 잘리지 않고, 날짜 칸이 날짜를 다 보여줌', async () => {
+        await p.locator('.card.routine', { has: p.locator('.card-head b', { hasText: 'A · 상체' }) }).locator('[data-a="start-routine"]').click();
+        await p.waitForTimeout(400);
+        const clip = await p.evaluate(() => Array.from(document.querySelectorAll('.page.in .goal-line > span')).filter((x) => x.scrollWidth > x.clientWidth + 1).map((x) => x.textContent));
+        eq(clip, [], '잘린 목표 줄');
+        assert((await p.locator('.page.in .goal-line').allInnerTexts()).some((x) => x.includes('다음 62.5kg × 8회')), '목표 문구가 없음');
+        assert(await noOverflow(p), '가로로 넘침');
+        await shot(p, 'live-360');
+        await p.evaluate(() => { active = null; }); await p.reload(); await p.waitForTimeout(400);
+        await p.evaluate(() => openEditor('edit', null, {})); await p.waitForTimeout(300);
+        const w = await p.evaluate(() => { const i = document.querySelector('.page.in input[type="date"]'); const cs = getComputedStyle(i); return i.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); });
+        assert(w >= 104, '날짜 칸 글자 영역이 좁음: ' + w + 'px');
+        assert(await noOverflow(p), '편집 화면이 가로로 넘침');
+        await shot(p, 'editor-360');
+      });
+      await ctx.close();
+    }
   }
 
   // ===== 데이터 =====
@@ -483,6 +550,9 @@ let BASE = '';
       eq(await p.evaluate((id) => data.workouts.some((x) => x.id === id) && !data.deleted[id], victim), true, '화면 데이터에 되살아남');
       assert(JSON.parse(gh.file).workouts.some((x) => x.id === victim), '서버에 되살아나지 않음');
       eq(await p.evaluate(() => store.hasPending()), false, '대기');
+      await p.click('[data-a="wipe"]'); await p.waitForTimeout(250);
+      assert((await p.locator('#sheet-box').innerText()).includes('예전 버전에서 되돌리기'), 'GitHub 지우기 문구에 되돌리기 안내가 없음');
+      await p.evaluate(() => hideSheet());
       await ctx.close();
     });
     await check('예전 버전: 전부 되돌리기 → 그 뒤 만든 루틴은 삭제 기록과 함께 빠짐', async () => {
