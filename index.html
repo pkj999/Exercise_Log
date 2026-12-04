@@ -211,6 +211,8 @@ svg { flex-shrink: 0; }
 .rep-row:not(.head):active { background: var(--card-2); }
 .rep-row span:last-child { text-align: right; white-space: nowrap; }
 .rep-top { color: var(--accent); font-weight: 700; }
+.quiet-link { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; margin-top: 10px; padding: 8px; font-size: 13px; color: var(--muted); }
+.ver-diff { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.7; }
 .rep-row.old b { color: var(--muted); }
 .old-tag { font-style: normal; font-size: 10px; font-weight: 700; color: var(--warm); margin-right: 4px; }
 .prev-line { font-size: 13px; color: var(--muted); margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
@@ -522,7 +524,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 21;
+var APP_VERSION = 22;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -978,6 +980,8 @@ function mergeSync(a, b) {
     });
     pool[c] = map;
     out[c] = order.filter(function (id) { return !(del[id] && del[id] >= (map[id].u || 0)); }).map(function (id) { return map[id]; });
+    // 살아남은 항목(삭제 뒤에 다시 고치거나 되살린 것)의 옛 삭제 기록은 지운다 — 남겨 두면 계속 따라다님
+    out[c].forEach(function (x) { delete del[x.id]; });
   });
   // 남은 운동·루틴이 쓰는 종목은 한쪽에서 지웠더라도 살린다 (기록이 '삭제된 종목'이 되지 않게)
   var used = {}, have = {};
@@ -1420,6 +1424,34 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
     return { value: text, sha: json.sha, tokenExpiresAt: tokenExpiresAt };
   }
 
+  // 예전 버전(커밋 기록) — 기록 파일을 바꾼 커밋 목록과, 특정 커밋 시점의 파일 내용
+  async function ghListVersions(cfg, page) {
+    var controller = new AbortController();
+    var timeoutId = setTimeout(function () { controller.abort(); }, 20000);
+    try {
+      var res = await fetch(GH_API + '/repos/' + cfg.owner + '/' + cfg.repo + '/commits?path=' + encodeURIComponent(GH_DATA_PATH) +
+        '&sha=' + encodeURIComponent(cfg.branch || 'main') + '&per_page=30&page=' + (page || 1), {
+        headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json' }, signal: controller.signal, cache: 'no-store'
+      });
+      if (!res.ok) throw new Error('버전 목록을 불러오지 못했어요 (' + res.status + ')');
+      var list = await res.json();
+      return list.map(function (c) { return { sha: c.sha, at: new Date((c.commit && (c.commit.committer || c.commit.author) || {}).date).getTime() }; });
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('요청 시간이 초과됐습니다. 네트워크 상태를 확인해주세요.');
+      if (e instanceof TypeError) throw new Error('네트워크 연결에 실패했습니다. 인터넷 연결 상태를 확인해주세요.');
+      throw e;
+    } finally { clearTimeout(timeoutId); }
+  }
+  async function ghGetVersion(cfg, sha) {
+    var res = await ghFetch(cfg, { query: '?ref=' + sha });
+    if (!res.ok) throw new Error('그 버전을 불러오지 못했어요 (' + res.status + ')');
+    var json = await res.json();
+    if (json.content != null && json.content !== '') return base64ToUtf8(json.content);
+    var raw = await ghFetch(cfg, { query: '?ref=' + sha, accept: 'application/vnd.github.raw' });
+    if (!raw.ok) throw new Error('그 버전을 불러오지 못했어요 (' + raw.status + ')');
+    return raw.text();
+  }
+
   async function ghTestConnection(cfg) {
     var res = await ghFetch(cfg, { query: '?ref=' + (cfg.branch || 'main') });
     if (res.status === 401) throw new Error('토큰이 올바르지 않거나 만료되었습니다.');
@@ -1592,6 +1624,8 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
           return (ghSha ? Promise.resolve() : fetchAndMerge()).then(function () { return attempt(1); });
         });
       },
+      history: function (page) { var cfg = getGhConfig(); return cfg ? ghListVersions(cfg, page) : Promise.resolve([]); },
+      version: function (sha) { var cfg = getGhConfig(); return cfg ? ghGetVersion(cfg, sha) : Promise.reject(new Error('GitHub에 연결돼 있지 않아요')); },
       hasPending: function () {
         try { return !!getGhConfig() && !!window.localStorage.getItem(GH_PENDING_KEY); } catch (e) { return false; }
       },
@@ -3442,6 +3476,108 @@ function renderExList() {
   box.innerHTML = h;
 }
 
+// ---------- 예전 버전에서 되돌리기 (설정 > 데이터, GitHub 연결 때만) ----------
+// GitHub 기록 파일은 저장할 때마다 커밋이 남으므로, 그 커밋 기록을 '예전 버전'으로 보여준다.
+//  · 되살리기: 그 버전에는 있는데 지금은 없는 운동·루틴·종목만 다시 넣는다 (실수로 지운 기록 복구 — 지금 기록은 그대로)
+//  · 전부 되돌리기: 운동·루틴·종목을 그 버전 그대로 (설정·진행 중인 운동은 지금 그대로)
+// 어느 쪽이든 save()의 stampChanges가 바뀐 항목에 수정 시각, 사라진 항목에 삭제 기록을 남겨서
+// 다른 기기와 합칠 때도 되돌린 내용이 이긴다. 되돌린 것도 새 커밋이 되므로 다시 되돌릴 수 있다.
+function openVersions() {
+  var st = { list: [], page: 0, more: true, loading: false, err: '' };
+  function load() {
+    if (st.loading || !st.more) return;
+    st.loading = true; st.err = ''; page.render();
+    store.history(st.page + 1).then(function (l) {
+      st.page++; st.list = st.list.concat(l); st.more = l.length === 30;
+    }).catch(function (e) { st.err = e.message; }).then(function () { st.loading = false; if (pages.indexOf(page) >= 0) page.render(); });
+  }
+  var page = pushPage(function (el) {
+    var h = pageHeader({ title: '예전 버전' }) + '<div class="page-body">' +
+      '<p class="hint left">GitHub에 저장할 때마다 남은 기록이에요. 버전을 누르면 지금과 무엇이 다른지 보고, 지운 기록만 되살리거나 그때로 되돌릴 수 있어요.</p>';
+    var lastDay = '';
+    st.list.forEach(function (v, i) {
+      var day = fmtDate(v.at);
+      if (day !== lastDay) { h += (lastDay ? '</div>' : '') + '<h3 class="month-head">' + fmtKoDate(v.at) + '</h3><div class="list card flush">'; lastDay = day; }
+      h += '<button class="list-row ver-row" data-v="' + i + '"><span class="list-main"><b>' + fmtClock(v.at) + '</b><small>' + (i === 0 ? '지금 GitHub에 있는 최신 버전' : fmtAgo(v.at)) + '</small></span>' + icon('right', 16) + '</button>';
+    });
+    if (lastDay) h += '</div>';
+    if (st.err) h += '<p class="sheet-note">' + esc(st.err) + '</p>';
+    if (st.loading) h += '<p class="hint">불러오는 중…</p>';
+    else if (st.more) h += '<button class="btn btn-secondary btn-block" data-v="more">' + (st.list.length ? '더 예전 버전' : '다시 시도') + '</button>';
+    else if (!st.list.length) h += '<p class="hint">아직 저장된 버전이 없어요.</p>';
+    el.innerHTML = h + '</div>';
+  });
+  page.el.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-v]');
+    if (!b) return;
+    var v = b.getAttribute('data-v');
+    if (v === 'more') load(); else openVersion(st.list[+v]);
+  });
+  load();
+}
+// 지금 데이터와 비교: 컬렉션별로 그 버전에만 있는 것(gone: 지금은 지워짐) / 지금에만 있는 것(added) / 내용이 다른 것(changed)
+function versionDiff(old) {
+  var out = {};
+  SYNC_COLLS.forEach(function (c) {
+    var cur = {}, o = {};
+    data[c].forEach(function (x) { cur[x.id] = x; });
+    old[c].forEach(function (x) { o[x.id] = x; });
+    out[c] = {
+      gone: old[c].filter(function (x) { return !cur[x.id]; }),
+      added: data[c].filter(function (x) { return !o[x.id]; }),
+      changed: old[c].filter(function (x) { return cur[x.id] && itemSig(cur[x.id]) !== itemSig(x); })
+    };
+  });
+  return out;
+}
+function openVersion(v) {
+  var st = { old: null, err: '' };
+  var page = pushPage(function (el) {
+    var h = pageHeader({ title: fmtKoDate(v.at) + ' ' + fmtClock(v.at) }) + '<div class="page-body">';
+    if (st.err) { el.innerHTML = h + '<p class="sheet-note">' + esc(st.err) + '</p></div>'; return; }
+    if (!st.old) { el.innerHTML = h + '<p class="hint">이 버전을 불러오는 중…</p></div>'; return; }
+    var o = st.old, d = versionDiff(o);
+    h += '<div class="stat-grid"><div class="stat"><small>운동</small><b>' + o.workouts.length + '회</b></div><div class="stat"><small>종목</small><b>' + o.exercises.length + '개</b></div><div class="stat"><small>루틴</small><b>' + o.routines.length + '개</b></div></div>';
+    var names = { workouts: '운동', routines: '루틴', exercises: '종목' };
+    var lines = [];
+    SYNC_COLLS.slice().reverse().forEach(function (c) {
+      var x = d[c];
+      if (x.gone.length) lines.push('<li><b>' + names[c] + ' ' + x.gone.length + '개</b>가 이 버전에만 있어요 (지금은 지워짐)</li>');
+      if (x.added.length) lines.push('<li>' + names[c] + ' ' + x.added.length + '개는 이 버전 뒤에 새로 생겼어요</li>');
+      if (x.changed.length) lines.push('<li>' + names[c] + ' ' + x.changed.length + '개는 이 버전 뒤에 내용이 바뀌었어요</li>');
+    });
+    h += '<div class="card"><div class="card-head"><b>지금과 다른 점</b></div>' + (lines.length ? '<ul class="ver-diff">' + lines.join('') + '</ul>' : '<p class="hint left">지금 기록과 같아요.</p>') + '</div>';
+    if (d.workouts.gone.length) {
+      h += '<h3 class="month-head">이 버전에만 있는 운동</h3><div class="list card flush">' + d.workouts.gone.slice().sort(function (a, b) { return b.start - a.start; }).map(function (w) {
+        return '<div class="list-row"><span class="list-main"><b>' + esc(w.name) + '</b><small>' + fmtKoDate(w.start) + ' · 종목 ' + w.exercises.length + '개 · ' + workoutSetCount(w) + '세트</small></span></div>';
+      }).join('') + '</div>';
+    }
+    var nGone = d.workouts.gone.length + d.routines.gone.length + d.exercises.gone.length;
+    if (nGone) h += '<button class="btn btn-primary btn-block" data-z="revive">' + icon('refresh', 16) + '지운 기록 되살리기 (' + nGone + '개)</button><p class="hint left">지금 기록은 그대로 두고, 이 버전에만 있는 운동·루틴·종목만 다시 넣어요.</p>';
+    if (lines.length) h += '<button class="btn btn-text-danger btn-block" data-z="restore">이 버전으로 전부 되돌리기</button>';
+    h += '<p class="hint left">되돌린 것도 GitHub에 새 버전으로 남아서, 마음이 바뀌면 다시 되돌릴 수 있어요. 설정과 진행 중인 운동은 바뀌지 않아요.</p>';
+    el.innerHTML = h + '</div>';
+  });
+  page.el.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-z]');
+    if (!b || !st.old) return;
+    var o = st.old, d = versionDiff(o);
+    if (b.getAttribute('data-z') === 'revive') {
+      SYNC_COLLS.forEach(function (c) { d[c].gone.forEach(function (x) { data[c].push(clone(x)); }); });
+      save(); refreshTab();
+      closePage(2, function () { toast('지운 기록을 되살렸어요'); });
+    } else {
+      confirmSheet('운동·루틴·종목을 ' + fmtKoDate(v.at) + ' ' + fmtClock(v.at) + ' 상태로 되돌릴까요? 그 뒤에 추가하거나 고친 기록은 빠져요 (예전 버전에는 남아 있어요).', '되돌리기', function () {
+        SYNC_COLLS.forEach(function (c) { data[c] = clone(o[c]); });
+        save(); refreshTab();
+        closePage(2, function () { toast('그 버전으로 되돌렸어요'); });
+      });
+    }
+  });
+  store.version(v.sha).then(function (txt) { st.old = normalize(JSON.parse(txt)); })
+    .catch(function (e) { st.err = e.message || '불러오지 못했어요'; })
+    .then(function () { if (pages.indexOf(page) >= 0) page.render(); });
+}
 // ---------- 종목 상세 ----------
 function exerciseHistory(exId) {
   var out = [];
@@ -3640,6 +3776,7 @@ function settingsTabHtml() {
   h += '<h2 class="sec-title">데이터</h2><div class="card">' +
     '<div class="row"><span class="list-main"><b>저장 위치</b><small>' + (store.mode === 'github' ? 'GitHub' : store.mode === 'claude' ? 'Claude 앱 저장소' : '이 기기 (브라우저)') + ' · 운동 ' + data.workouts.length + '회 · 종목 ' + data.exercises.length + '개 · 루틴 ' + data.routines.length + '개</small></span></div>' +
     '<div class="btn-row"><button class="btn btn-secondary" data-a="export">백업 파일 저장</button><button class="btn btn-secondary" data-a="import">백업 불러오기</button></div>' +
+    (store.mode === 'github' ? '<button class="quiet-link" data-a="versions">' + icon('history', 15) + '예전 버전에서 되돌리기' + icon('right', 14) + '</button>' : '') +
     '<button class="btn btn-text-danger btn-block" data-a="wipe">모든 데이터 지우기</button></div>' +
     '<input type="file" id="import-file" accept="application/json,.json" hidden>';
   h += '<p class="version">운동일지 ver.' + APP_VERSION + ' · ' + APP_BUILD_DATE + '</p>';
@@ -3866,6 +4003,7 @@ $('view').addEventListener('click', function (e) {
       break;
     case 'export': exportData(); break;
     case 'import': $('import-file').click(); break;
+    case 'versions': openVersions(); break;
     case 'wipe':
       confirmSheet('운동 기록, 종목, 루틴을 모두 지울까요? 되돌릴 수 없습니다.' + (store.mode === 'github' ? ' (GitHub의 데이터도 비워집니다)' : ''), '모두 지우기', function () {
         var keep = data.settings;

@@ -152,11 +152,22 @@ function makeBig(base) {
 // opts.delay: PUT 처리 지연(ms) / opts.failAfter: 이 횟수만큼 성공한 뒤 PUT은 네트워크 실패
 async function fakeGitHub(ctx, initial, opts) {
   opts = opts || {};
-  const gh = { file: initial, sha: 's0', n: 0, puts: 0, ok: 0 };
+  // versions: 커밋 기록 흉내 (최신이 뒤) — '예전 버전에서 되돌리기' 점검용
+  const gh = { file: initial, sha: 's0', n: 0, puts: 0, ok: 0, versions: [{ sha: 's0', at: Date.now() - 3600000, file: initial }] };
   await ctx.route('https://api.github.com/**', async (r) => {
     const req = r.request();
     if (req.method() === 'GET') {
-      if (!req.url().includes('/contents/')) return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      const url = new URL(req.url());
+      if (url.pathname.endsWith('/commits')) {
+        const pg = Number(url.searchParams.get('page') || 1), per = Number(url.searchParams.get('per_page') || 30);
+        const list = gh.versions.slice().reverse().slice((pg - 1) * per, pg * per)
+          .map((v) => ({ sha: v.sha, commit: { committer: { date: new Date(v.at).toISOString() } } }));
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(list) });
+      }
+      if (!url.pathname.includes('/contents/')) return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      const ref = url.searchParams.get('ref');
+      const old = gh.versions.find((v) => v.sha === ref);
+      if (old) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: old.sha, content: Buffer.from(old.file).toString('base64'), size: old.file.length }) });
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: gh.sha, content: Buffer.from(gh.file).toString('base64'), size: gh.file.length }) });
     }
     gh.puts++;
@@ -165,6 +176,7 @@ async function fakeGitHub(ctx, initial, opts) {
     if (opts.delay) await new Promise((x) => setTimeout(x, opts.delay));
     if (opts.failAfter != null && gh.ok >= opts.failAfter) return r.abort('failed');
     gh.file = Buffer.from(body.content, 'base64').toString(); gh.sha = 's' + (++gh.n); gh.ok++;
+    gh.versions.push({ sha: gh.sha, at: Date.now(), file: gh.file });
     return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: { sha: gh.sha } }) });
   });
   return gh;
@@ -226,6 +238,7 @@ let BASE = '';
         const v = await p.evaluate(() => ({ v: APP_VERSION, d: APP_BUILD_DATE, text: document.body.innerText }));
         assert(/^\d{4}-\d{2}-\d{2}$/.test(v.d), 'APP_BUILD_DATE 형식이 YYYY-MM-DD가 아님: ' + v.d);
         assert(v.text.includes('운동일지 ver.' + v.v + ' · ' + v.d), '설정 탭에 "운동일지 ver.' + v.v + ' · ' + v.d + '"가 없음');
+        eq(await p.locator('[data-a="versions"]').count(), 0, 'GitHub 연결 없이 "예전 버전" 링크');
       });
       await check('상세 화면(루틴·운동 기록·종목·캘린더 날짜)이 열리고 닫힘', async () => {
         await tab(p, 'workout');
@@ -448,6 +461,43 @@ let BASE = '';
       eq([f.routines[0].name, f.routines[1].name, f.workouts.some((x) => x.id === 'other-device')], ['B', 'C', true], '서버 최종본');
       eq(await p.evaluate(() => ({ mem: data.workouts.some((x) => x.id === 'other-device'), pending: store.hasPending() })), { mem: true, pending: false }, '화면 데이터·대기');
       assert(gh.puts <= 4, '업로드가 너무 많음: ' + gh.puts + '회');
+      await ctx.close();
+    });
+
+    await check('예전 버전: 지운 운동 되살리기 (설정 > 데이터, GitHub 연결 때만)', async () => {
+      const { ctx, p, gh } = await newPage(browser, fixture, { github: {}, label: '버전1' });
+      page = p;
+      const victim = await p.evaluate(() => { const w = sortedWorkouts()[0]; data.workouts = data.workouts.filter((x) => x !== w); save(); return w.id; });
+      await p.waitForTimeout(600);
+      assert(!JSON.parse(gh.file).workouts.some((x) => x.id === victim), '서버에서 안 지워짐');
+      await tab(p, 'settings');
+      await p.click('[data-a="versions"]'); await p.waitForTimeout(500);
+      eq(await p.locator('.page.in .ver-row').count(), 2, '버전 수');
+      await shot(p, 'versions');
+      await p.locator('.page.in .ver-row').nth(1).click(); await p.waitForTimeout(500);
+      const txt = await p.locator('.page.in').last().innerText();
+      assert(txt.includes('운동 1개가 이 버전에만'), '차이 설명이 없음: ' + txt.slice(0, 200));
+      await shot(p, 'version-detail');
+      await p.click('.page.in [data-z="revive"]'); await p.waitForTimeout(800);
+      eq(await p.locator('.page.in').count(), 0, '되살린 뒤 화면이 닫히지 않음');
+      eq(await p.evaluate((id) => data.workouts.some((x) => x.id === id) && !data.deleted[id], victim), true, '화면 데이터에 되살아남');
+      assert(JSON.parse(gh.file).workouts.some((x) => x.id === victim), '서버에 되살아나지 않음');
+      eq(await p.evaluate(() => store.hasPending()), false, '대기');
+      await ctx.close();
+    });
+    await check('예전 버전: 전부 되돌리기 → 그 뒤 만든 루틴은 삭제 기록과 함께 빠짐', async () => {
+      const { ctx, p, gh } = await newPage(browser, fixture, { github: {}, label: '버전2' });
+      page = p;
+      await p.evaluate(() => { data.routines.push({ id: 'rNew', name: '새 루틴', fav: false, exercises: [{ exId: 'e1', note: '', rest: null, sets: [{ t: 'n', w: 60, r: 10 }] }] }); data.routines[0].name = '이름 바꿈'; save(); });
+      await p.waitForTimeout(600);
+      await tab(p, 'settings');
+      await p.click('[data-a="versions"]'); await p.waitForTimeout(500);
+      await p.locator('.page.in .ver-row').nth(1).click(); await p.waitForTimeout(500);
+      await p.click('.page.in [data-z="restore"]'); await p.waitForTimeout(200);
+      await p.click('#sheet-box [data-c="1"]'); await p.waitForTimeout(800);
+      const f = JSON.parse(gh.file);
+      eq([f.routines.some((x) => x.id === 'rNew'), f.routines[0].name, !!f.deleted.rNew], [false, 'A · 상체', true], '서버(새 루틴 없음·이름 원래대로·삭제 기록)');
+      eq(await p.evaluate(() => data.workouts.length), fixture.workouts.length, '운동 수 그대로');
       await ctx.close();
     });
   }
