@@ -84,7 +84,9 @@ function makeFixture(now) {
     { id: 'e5', name: '풀업', muscle: '등', type: 'r', u: t },
     { id: 'e6', name: '원암 덤벨로우', muscle: '등', type: 'wr', uni: true, u: t },
     { id: 'e7', name: '플랭크', muscle: '코어', type: 't', u: t },
-    { id: 'e8', name: '런닝머신', muscle: '유산소', type: 'dt', u: t }
+    { id: 'e8', name: '런닝머신', muscle: '유산소', type: 'dt', u: t },
+    { id: 'e9', name: '바벨로우', muscle: '등', type: 'wr', u: t },            // 헬스장 이동 전에만 함 → '예전 헬스장에서만'
+    { id: 'e10', name: '케이블크로스오버', muscle: '가슴', type: 'wr', u: t }   // 기록도 루틴도 없음 → '안 쓴 종목'
   ];
   const S = (w, r, tt) => ({ t: tt || 'n', w, r });
   const routines = [
@@ -116,7 +118,7 @@ function makeFixture(now) {
     const d = 84 - i * 7;
     wk(d, 'rA', [B('e1', [S(40, 10, 'w'), S(50 + i, 10), S(50 + i, 9), S(50 + i, 8)]), B('e4', [S(6, 15), S(6, 14)]), B('e5', [{ t: 'n', r: 5 + (i % 3) }, { t: 'n', r: 5 }]),
       B('e2', [S(45, 10), S(45, 10)], { ss: 's1' }), B('e6', [S(18, 10), S(18, 10)], { ss: 's1' })]);
-    wk(d - 3, 'rB', [B('e3', [S(60, 8, 'w'), S(90 + i, 8), S(90 + i, 8)]), B('e7', [{ t: 'n', s: 45 + i * 5 }]), B('e8', [{ t: 'n', d: 3, s: 1300 - i * 10 }])]);
+    wk(d - 3, 'rB', [B('e3', [S(60, 8, 'w'), S(90 + i, 8), S(90 + i, 8)]), B('e7', [{ t: 'n', s: 45 + i * 5 }]), B('e8', [{ t: 'n', d: 3, s: 1300 - i * 10 }]), B('e9', [S(50, 10), S(50, 10)])]);
   }
   // 이동 후
   wk(24, 'rA', [B('e1', [S(40, 10, 'w'), S(57.5, 10), S(57.5, 9), S(57.5, 8)]), B('e4', [S(8, 14), S(8, 13)]), B('e5', [{ t: 'n', r: 7 }, { t: 'n', r: 6 }])]);
@@ -331,6 +333,43 @@ let BASE = '';
       const r = await p.evaluate(() => [noteWithRange('메인 · 8~12회', 10, 15), noteWithRange('메인 · 8~12회', 0), noteWithRange('A · 10~12회 · 또는 B', 0),
         noteWithRange('', 8, 12), noteWithRange('스트랩(2~)', 8, 10), repRange('스트랩(2~)'), repRange('8-12회')]);
       eq(r, ['메인 · 10~15회', '메인', 'A · 또는 B', '8~12회', '8~10회 · 스트랩(2~)', null, [8, 12]], 'noteWithRange/repRange');
+    });
+    await ctx.close();
+  }
+
+  // ===== 종목 탭 =====
+  if (FIX) {
+    console.log('\n[종목 탭]');
+    const { ctx, p } = await newPage(browser, fixture, { label: '종목' });
+    page = p;
+    await tab(p, 'exercises');
+    const names = () => p.evaluate(() => Array.from(document.querySelectorAll('#ex-list .list-row b')).map((x) => x.textContent));
+    await check('부위별: 지금 쓰는 종목만 펼치고, 예전 헬스장·안 쓴 종목은 접어 둠', async () => {
+      const n = await names();
+      assert(!n.includes('바벨로우') && !n.includes('케이블크로스오버'), '접혀야 할 종목이 보임: ' + n.join(', '));
+      eq(n.length, 8, '지금 쓰는 종목 수');
+      eq(await p.locator('[data-a="ex-fold"]').allInnerTexts(), ['예전 헬스장에서만 한 종목 1', '안 쓴 종목 1'], '접힌 목록');
+      await p.click('[data-a="ex-fold"][data-k="old"]'); await p.waitForTimeout(150);
+      assert((await names()).includes('바벨로우'), '펼쳐도 바벨로우가 안 보임');
+      assert((await p.locator('#ex-list').innerText()).includes('마지막'), '마지막 사용일 표시가 없음');
+      await p.click('[data-a="ex-fold"][data-k="unused"]'); await p.waitForTimeout(150);
+      assert((await p.locator('#ex-list').innerText()).includes('기록 없음'), '안 쓴 종목에 "기록 없음" 표시가 없음');
+      assert(await noOverflow(p), '종목 탭이 가로로 넘침');
+      await shot(p, 'exercises-folds');
+    });
+    await check('최근 사용순: 마지막으로 한 종목부터, 선택은 다음에도 유지', async () => {
+      await p.click('[data-a="ex-sort"][data-v="recent"]'); await p.waitForTimeout(150);
+      const n = await names();
+      eq(n.slice(0, 3), ['런닝머신', '스쿼트', '플랭크'], '맨 위 세 종목(어제 한 운동)');
+      eq(await p.evaluate(() => localStorage.getItem('el-ex-sort')), 'recent', '저장된 정렬');
+      await p.reload(); await p.waitForTimeout(400); await tab(p, 'exercises');
+      eq(await p.locator('[data-a="ex-sort"].on').getAttribute('data-v'), 'recent', '새로고침 뒤 정렬');
+      await p.click('[data-a="ex-sort"][data-v="muscle"]'); await p.waitForTimeout(150);
+    });
+    await check('검색하면 접힌 종목까지 한 목록으로', async () => {
+      await p.fill('#ex-q', '로우'); await p.waitForTimeout(200);
+      eq((await names()).sort(), ['바벨로우', '원암 덤벨로우'], '검색 결과');
+      await p.fill('#ex-q', ''); await p.waitForTimeout(200);
     });
     await ctx.close();
   }
