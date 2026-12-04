@@ -412,6 +412,12 @@ svg { flex-shrink: 0; }
 .set-row.done .set-input { background: transparent; }
 .check { width: 36px; height: 36px; border-radius: 8px; background: var(--card-2); color: var(--muted); display: flex; align-items: center; justify-content: center; }
 .check.on { background: var(--good-fill); color: #fff; }
+/* 목표 상한을 채운 세트: 횟수 칸에 초록 밑줄, 블록 아래에 '모두 달성' 줄 */
+.set-row.hit .set-input[data-k="r"] { color: var(--good); box-shadow: inset 0 -2px 0 var(--good); border-radius: 8px 8px 2px 2px; }
+.goal-done { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; padding: 7px 10px; border-radius: 10px; background: var(--good-soft); color: var(--good); font-size: 13px; }
+.goal-done > span { flex: 1; min-width: 0; word-break: keep-all; }
+.goal-done b { white-space: nowrap; }
+.goal-done small { flex-shrink: 0; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--card); }
 .add-set { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; min-height: 38px; margin: 6px 0; border-radius: 8px; background: var(--card-2); font-weight: 650; font-size: 14px; color: var(--text); }
 
 .rest-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; display: flex; align-items: center; gap: 6px; padding: 10px max(12px, calc(50% - 280px)) calc(env(safe-area-inset-bottom) + 10px); background: var(--card); border-top: 1px solid var(--line); overflow: hidden; }
@@ -528,7 +534,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 23;
+var APP_VERSION = 24;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -815,6 +821,40 @@ function nextGoal(exId, note, beforeMs, excludeId) {
     g.msg = '지난번 ' + fw(W) + ' × ' + reps + '회. 무게는 그대로 두고 모든 세트가 ' + hi + '회가 되면 무게를 올려요.';
   }
   return g;
+}
+// 운동 중 목표 달성 — 메모의 목표 범위(예: 8~12회) 기준, 체크한 본세트(일반·실패)만 본다
+// → null 또는 { lo, hi, hit(세트 번호→true: 상한 채움), all(모든 본세트를 같은 무게로 상한까지 마침), w, next(다음 목표 한 줄) }
+function liveGoal(b, at, excludeId) {
+  var rr = repRange(b.note), type = exType(b.exId);
+  if (!rr || (type !== 'wr' && type !== 'r')) return null;
+  var hi = rr[1], hit = {}, main = [];
+  b.sets.forEach(function (x, j) {
+    if (x.t !== 'n' && x.t !== 'f') return;
+    main.push(x);
+    if (x.done && x.r >= hi) hit[j] = true;
+  });
+  var W = main.length ? (main[0].w || 0) : 0;
+  var g = { lo: rr[0], hi: hi, hit: hit, w: W,
+    all: main.length > 0 && (type === 'r' || W > 0) && main.every(function (x) { return x.done && x.r >= hi && (x.w || 0) === W; }) };
+  if (g.all) {
+    var step = type === 'r' ? 2.5 : weightStep(b.exId, W, at), nw = Math.round((W + step) * 100) / 100;
+    g.next = (type === 'r' ? '+' + fmtNum(nw) + 'kg' : fmtNum(nw) + 'kg') + ' × ' + rr[0] + '회';
+  }
+  return g;
+}
+function goalDoneHtml(g) {
+  return g && g.all ? '<p class="goal-done">' + icon('trophy', 14) + '<span>모든 세트 ' + g.hi + '회 달성 · <b>다음엔 ' + esc(g.next) + '</b></span><small>무게 올리기</small></p>' : '';
+}
+// 진행 중 블록의 달성 표시만 다시 그린다 — 새로 '모두 달성'이 되면 그 목표를 돌려준다(토스트용)
+function refreshLiveGoal(blockEl, b, ed) {
+  if (!blockEl || ed.mode !== 'live') return null;
+  var g = liveGoal(b, ed.obj.start, ed.obj.id);
+  Array.prototype.forEach.call(blockEl.querySelectorAll('.set-row[data-s]'), function (r) { r.classList.toggle('hit', !!(g && g.hit[r.getAttribute('data-s')])); });
+  var box = blockEl.querySelector('.js-gdone');
+  if (!box) return null;
+  var was = box.innerHTML !== '';
+  box.innerHTML = goalDoneHtml(g);
+  return !was && g && g.all ? g : null;
 }
 var GOAL_LABEL = { up: '무게 올리기', fill: '세트 맞추기', down: '무게 유지', reps: '횟수 늘리기' };
 // 블록 아래 한 줄: '목표 8~12회 · 다음 30kg × 8회'
@@ -1852,12 +1892,12 @@ function blockHtml(b, i, ed) {
   h += '<div class="set-table">' +
     '<div class="set-row head" style="grid-template-columns:' + grid + '"><span>세트</span><span' + (prev && prev.oldGym ? ' class="old-gym" title="지금 헬스장에서는 아직 기록이 없어 예전 헬스장 기록을 보여줘요">옛 헬스장' : '>이전') + '</span>' +
     cols.map(function (c) { return '<span>' + c.h + '</span>'; }).join('') + (live ? '<span>' + icon('check', 14) + '</span>' : '') + '</div>';
-  var workNo = 0;
+  var workNo = 0, lg = live ? liveGoal(b, o.start, o.id) : null;
   b.sets.forEach(function (s, j) {
     if (s.t !== 'w') workNo++;
     var badge = setBadge(s.t, workNo);
     var p = prevFor(prev, b.sets, j);
-    h += '<div class="set-row' + (s.done ? ' done' : '') + '" data-s="' + j + '" style="grid-template-columns:' + grid + '">' +
+    h += '<div class="set-row' + (s.done ? ' done' : '') + (lg && lg.hit[j] ? ' hit' : '') + '" data-s="' + j + '" style="grid-template-columns:' + grid + '">' +
       '<button class="set-badge t-' + s.t + '" data-e="set-type">' + badge + '</button>' +
       '<button class="prev" data-e="fill-prev"' + (p ? '' : ' disabled') + '>' + (s.pr ? icon('trophy', 13) : '') + esc(fmtSetShort(p, type)) + '</button>' +
       cols.map(function (c) {
@@ -1866,7 +1906,7 @@ function blockHtml(b, i, ed) {
       (live ? '<button class="check' + (s.done ? ' on' : '') + '" data-e="check" aria-label="세트 완료">' + icon('check', 16) + '</button>' : '') +
       '</div>' + (s.m ? '<button class="set-memo" data-s="' + j + '" data-e="set-memo">' + icon('note', 12) + esc(s.m) + '</button>' : '');
   });
-  h += '</div><button class="add-set" data-e="add-set">' + icon('plus', 15) + '세트 추가</button></section>';
+  h += '</div>' + (live ? '<div class="js-gdone">' + goalDoneHtml(lg) + '</div>' : '') + '<button class="add-set" data-e="add-set">' + icon('plus', 15) + '세트 추가</button></section>';
   return h;
 }
 
@@ -1931,11 +1971,13 @@ function bindEditor(el, ed, page) {
       if (fn) fn.hidden = !(o.start > Date.now());
     } else if (t.hasAttribute('data-bn')) {
       ctx(t).b.note = t.value;
+      refreshLiveGoal(t.closest('.block'), ctx(t).b, ed);
     } else if (t.hasAttribute('data-k')) {
       var c = ctx(t), s = c.b.sets[c.j], k = t.getAttribute('data-k');
       var v = num(t.value);
       if (v != null && v > SET_LIMITS[k]) v = SET_LIMITS[k];
       setVal(s, k, v != null && v >= 0 ? v : null);
+      if (s.done) refreshLiveGoal(t.closest('.block'), c.b, ed);
     } else return;
     changed();
   });
@@ -2329,6 +2371,8 @@ function toggleCheck(c, ed, el, changed) {
     chipBox.innerHTML = blockChips(c.b, ed);
     if (s.done && before.indexOf('gchip up') < 0 && chipBox.innerHTML.indexOf('gchip up') >= 0) toast('▲ ' + exName(c.b.exId) + ' — 지난번보다 성장했어요', 2500);
   }
+  var gDone = refreshLiveGoal(row.closest('.block'), c.b, ed);
+  if (gDone && s.done && !s.pr) toast('🎯 ' + exName(c.b.exId) + ' 모든 세트 ' + gDone.hi + '회 달성 — 다음엔 ' + gDone.next, 3000);
   if (s.done) scrollToNextSet(el, row);
 }
 // 세트를 체크하면 다음에 할 세트(아직 체크 안 한 첫 줄)가 화면 안에 오도록 내려준다 — 키보드가 뜨지 않게 포커스는 주지 않음
