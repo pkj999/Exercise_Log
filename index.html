@@ -520,7 +520,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 19;
+var APP_VERSION = 20;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -3360,25 +3360,82 @@ function exercisesTabHtml() {
     '<input class="input" id="ex-q" placeholder="종목 검색" autocomplete="off" value="' + esc(exQuery) + '"></div>' +
     '<button class="btn btn-ghost btn-sm" data-a="new-ex">' + icon('plus', 15) + '새 종목</button></div><div id="ex-list"></div>';
 }
+// 종목 탭: [부위별 | 최근 사용순] + 맨 아래 접어 둔 '예전 헬스장에서만 한 종목'·'안 쓴 종목'
+//  · 지금 쓰는 종목: 기록이 있고 (헬스장 이동 뒤에도 했거나 이동일이 없음), 또는 기록은 없어도 보관 안 한 루틴에 들어 있음
+//  · 예전 헬스장에서만: 기록은 있지만 마지막 헬스장 이동일 전에만 함
+//  · 안 쓴 종목: 기록도 없고 쓰는 루틴에도 없음
+//  · 검색 중에는 나누지 않고 찾은 종목을 최근 사용순으로 전부 보여준다
+var exSort = 'muscle';
+try { exSort = localStorage.getItem('el-ex-sort') === 'recent' ? 'recent' : 'muscle'; } catch (e) {}
+var exFold = { old: false, unused: false };
+function exUsage() {
+  var u = {};
+  data.workouts.forEach(function (w) {
+    var seen = {};
+    w.exercises.forEach(function (b) {
+      if (seen[b.exId]) return; seen[b.exId] = 1;
+      var x = u[b.exId] || (u[b.exId] = { n: 0, last: 0 });
+      x.n++; if (w.start > x.last) x.last = w.start;
+    });
+  });
+  var inRoutine = {};
+  data.routines.forEach(function (r) { if (!r.arch) r.exercises.forEach(function (b) { inRoutine[b.exId] = 1; }); });
+  return { u: u, inRoutine: inRoutine };
+}
+function exGroupOf(e, us, lastMove) {
+  var x = us.u[e.id];
+  if (!x) return us.inRoutine[e.id] ? 'live' : 'unused';
+  return lastMove && x.last < lastMove && !us.inRoutine[e.id] ? 'old' : 'live';
+}
+function exRowHtml(e, us, showMuscle) {
+  var x = us.u[e.id];
+  var info = [];
+  if (showMuscle) info.push(e.muscle);
+  if (e.type !== 'wr') info.push(TYPES[e.type]);   // 대부분인 '무게 × 횟수'는 생략 — 다른 기록 방식만 표시
+  if (e.uni) info.push('한쪽씩');
+  info.push(x ? x.n + '회 · 마지막 ' + fmtShortDate(x.last) : (us.inRoutine[e.id] ? '기록 없음 · 루틴에 있음' : '기록 없음'));
+  return '<button class="list-row" data-a="open-ex" data-id="' + e.id + '"><span class="ex-avatar">' + esc(e.name.charAt(0)) + '</span>' +
+    '<span class="list-main"><b>' + esc(e.name) + '</b><small>' + esc(info.join(' · ')) + '</small></span>' + icon('right', 16) + '</button>';
+}
 function renderExList() {
   var box = $('ex-list'); if (!box) return;
-  var counts = {};
-  data.workouts.forEach(function (w) { w.exercises.forEach(function (b) { counts[b.exId] = (counts[b.exId] || 0) + 1; }); });
-  var list = filterExercises(exQuery, '');
   if (!data.exercises.length) {
     box.innerHTML = '<div class="empty">' + icon('dumbbell', 30) + '<p>종목이 없어요.<br>내가 하는 운동만 직접 추가해서 쓰는 방식이에요.</p>' +
       '<button class="btn btn-secondary" data-a="new-ex">첫 종목 만들기</button></div>';
     return;
   }
-  if (!list.length) { box.innerHTML = '<p class="hint">검색 결과가 없어요.</p>'; return; }
-  var h = '';
-  MUSCLES.forEach(function (m) {
-    var g = list.filter(function (e) { return e.muscle === m; }).sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); });
+  var us = exUsage(), moves = moveTimes(), lastMove = moves.length ? Math.max.apply(null, moves) : 0;
+  var recent = function (a, b) { return ((us.u[b.id] || {}).last || 0) - ((us.u[a.id] || {}).last || 0) || a.name.localeCompare(b.name, 'ko'); };
+  var byName = function (a, b) { return a.name.localeCompare(b.name, 'ko'); };
+  var list = filterExercises(exQuery, '');
+  var h = '<div class="seg wide" role="tablist">' +
+    '<button role="tab" aria-selected="' + (exSort === 'muscle') + '" class="' + (exSort === 'muscle' ? 'on' : '') + '" data-a="ex-sort" data-v="muscle">부위별</button>' +
+    '<button role="tab" aria-selected="' + (exSort === 'recent') + '" class="' + (exSort === 'recent' ? 'on' : '') + '" data-a="ex-sort" data-v="recent">최근 사용순</button></div>';
+  if (exQuery.trim()) {
+    if (!list.length) { box.innerHTML = h + '<p class="hint">검색 결과가 없어요.</p>'; return; }
+    box.innerHTML = h + '<h3 class="month-head">검색 결과 <span class="count">' + list.length + '</span></h3><div class="list card flush">' +
+      list.slice().sort(recent).map(function (e) { return exRowHtml(e, us, true); }).join('') + '</div>';
+    return;
+  }
+  var groups = { live: [], old: [], unused: [] };
+  list.forEach(function (e) { groups[exGroupOf(e, us, lastMove)].push(e); });
+  if (exSort === 'recent') {
+    if (groups.live.length) h += '<div class="list card flush">' + groups.live.sort(recent).map(function (e) { return exRowHtml(e, us, true); }).join('') + '</div>';
+  } else {
+    MUSCLES.forEach(function (m) {
+      var g = groups.live.filter(function (e) { return e.muscle === m; }).sort(byName);
+      if (!g.length) return;
+      h += '<h3 class="month-head">' + m + ' <span class="count">' + g.length + '</span></h3><div class="list card flush">' + g.map(function (e) { return exRowHtml(e, us, false); }).join('') + '</div>';
+    });
+  }
+  if (!groups.live.length) h += '<p class="hint">지금 쓰는 종목이 없어요. 아래 접힌 목록을 펼쳐 보세요.</p>';
+  [['old', '예전 헬스장에서만 한 종목', '마지막 헬스장 이동일 전에만 기록이 있는 종목이에요. 다시 하면 위 목록으로 올라가요.'],
+   ['unused', '안 쓴 종목', '기록도 없고 쓰는 루틴에도 없는 종목이에요. 필요 없으면 종목 상세의 ⋯ 메뉴에서 지우거나 다른 종목에 합칠 수 있어요.']].forEach(function (f) {
+    var g = groups[f[0]];
     if (!g.length) return;
-    h += '<h3 class="month-head">' + m + ' <span class="count">' + g.length + '</span></h3><div class="list card flush">' + g.map(function (e) {
-      return '<button class="list-row" data-a="open-ex" data-id="' + e.id + '"><span class="ex-avatar">' + esc(e.name.charAt(0)) + '</span>' +
-        '<span class="list-main"><b>' + esc(e.name) + '</b><small>' + TYPES[e.type] + (e.uni ? ' · 한쪽씩' : '') + ' · ' + (counts[e.id] || 0) + '회 운동</small></span>' + icon('right', 16) + '</button>';
-    }).join('') + '</div>';
+    var open = exFold[f[0]];
+    h += '<button class="arch-toggle" data-a="ex-fold" data-k="' + f[0] + '" aria-expanded="' + open + '">' + icon('archive', 16) + '<span>' + f[1] + ' <span class="count">' + g.length + '</span></span>' + icon(open ? 'up' : 'down', 16) + '</button>';
+    if (open) h += '<div class="list card flush">' + g.sort(byName).map(function (e) { return exRowHtml(e, us, true); }).join('') + '</div><p class="hint left">' + f[2] + '</p>';
   });
   box.innerHTML = h;
 }
@@ -3756,6 +3813,8 @@ $('view').addEventListener('click', function (e) {
       histView = b.getAttribute('data-v'); try { localStorage.setItem('el-hist-view', histView); } catch (e) {}
       refreshTab(); window.scrollTo(0, 0);
       break;
+    case 'ex-sort': exSort = b.getAttribute('data-v'); try { localStorage.setItem('el-ex-sort', exSort); } catch (e) {} renderExList(); break;
+    case 'ex-fold': var fk = b.getAttribute('data-k'); exFold[fk] = !exFold[fk]; renderExList(); break;
     case 'new-ex': openExerciseForm(null, exQuery.trim(), function () { refreshTab(); }); break;
     case 'open-ex': openExerciseDetail(b.getAttribute('data-id')); break;
     case 'theme': data.settings.theme = b.getAttribute('data-v'); applyTheme(); save(); refreshTab(); break;
