@@ -206,11 +206,13 @@ svg { flex-shrink: 0; }
 .gr-pill { font-size: 10.5px; font-weight: 700; border-radius: 6px; padding: 1px 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gr-pill.up { background: var(--good-soft); color: var(--good); } .gr-pill.dn { background: var(--danger-soft); color: var(--danger); } .gr-pill.fl { background: var(--card-2); color: var(--muted); }
 .spark { display: block; } .spark.up { color: var(--good); } .spark.dn { color: var(--danger); } .spark.fl { color: var(--muted); }
-.rep-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr) 52px; gap: 8px; align-items: center; width: 100%; padding: 8px 2px; border-top: 1px solid var(--line); text-align: left; font-size: 14px; font-variant-numeric: tabular-nums; }
+.rep-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr) 68px; gap: 8px; align-items: center; width: 100%; padding: 8px 2px; border-top: 1px solid var(--line); text-align: left; font-size: 14px; font-variant-numeric: tabular-nums; }
 .rep-row.head { border-top: 0; padding-top: 0; font-size: 12px; color: var(--muted); font-weight: 600; }
 .rep-row:not(.head):active { background: var(--card-2); }
-.rep-row span:last-child { text-align: right; }
+.rep-row span:last-child { text-align: right; white-space: nowrap; }
 .rep-top { color: var(--accent); font-weight: 700; }
+.rep-row.old b { color: var(--muted); }
+.old-tag { font-style: normal; font-size: 10px; font-weight: 700; color: var(--warm); margin-right: 4px; }
 .prev-line { font-size: 13px; color: var(--muted); margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .card.routine .btn-block { margin-bottom: 0; }
 .goal-line { display: flex; align-items: center; gap: 6px; width: 100%; margin: 6px 0 2px; padding: 7px 10px; border-radius: 10px; background: var(--card-2); color: var(--muted); font-size: 13px; text-align: left; }
@@ -520,7 +522,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 20;
+var APP_VERSION = 21;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -3485,7 +3487,7 @@ function openExerciseDetail(exId) {
       }).join('') : '') + '</div>' +
         '<p class="gr-sum">최근 8주 추세 ' + statusPill(stt8, type, st.metric) + '</p>' +
         trendChart(sr, st.metric) + '</div>';
-      if (type === 'wr') h += repRecordsHtml(hist);
+      if (type === 'wr') h += repRecordsHtml(hist, st);
       h += '<h3 class="month-head">기록</h3>';
       hist.slice().reverse().forEach(function (x) {
         h += '<button class="card hist-item" data-x="workout" data-wid="' + x.w.id + '"><div class="card-head"><b>' + esc(x.w.name) + growthChip(dayGrowth(exId, x.sets, x.w.start, x.w.id)) + '</b><small class="muted">' + fmtKoDate(x.w.start) + '</small></div>' +
@@ -3501,6 +3503,7 @@ function openExerciseDetail(exId) {
     if (!b) return;
     var act = b.getAttribute('data-x');
     if (act === 'metric') { st.metric = b.getAttribute('data-m'); page.render(); }
+    else if (act === 'rep-gym') { st.repGym = b.getAttribute('data-v'); page.render(); }
     else if (act === 'stall') toast(stallMsg(b.getAttribute('data-n')), 3500);
     else if (act === 'pt' && st.series) {
       var pt = st.series.pts[Number(b.getAttribute('data-i'))];
@@ -3522,25 +3525,39 @@ function openExerciseDetail(exId) {
 }
 // 종목 상세 그래프: 옅은 점(첫 종목 ●, 그 외 ○) + 굵은 추세선(최근 3회 최고) + 헬스장 이동선. 점을 누르면 그날 정보
 // 횟수별 최고 기록: 같은 횟수로 든 가장 무거운 무게 (워밍업·드롭 세트 제외). 시중 앱의 'Rep records'와 같은 표
-function repRecordsHtml(hist) {
+// 헬스장을 옮겼으면 기구가 달라 무게를 바로 비교할 수 없으므로 기본은 '지금 헬스장' 기록만, [지금 헬스장 | 전체]로 바꿔 볼 수 있다.
+// 전체에서는 예전 헬스장 기록 날짜에 '옛' 표시. 지금 헬스장 기록이 아직 없으면 전체를 보여주고 그렇다고 알린다.
+function repRecordsHtml(hist, st) {
+  var moves = moveTimes(), curSeg = segOf(Date.now(), moves);
+  var isCur = function (t) { return !moves.length || segOf(t, moves) === curSeg; };
+  var hasCur = hist.some(function (x) { return isCur(x.w.start); }), hasOld = hist.some(function (x) { return !isCur(x.w.start); });
+  var split = hasCur && hasOld;                       // 두 헬스장 기록이 다 있을 때만 고를 수 있게
+  var mode = split ? (st.repGym || 'cur') : (hasCur ? 'cur' : 'all');
   var best = {};
   hist.forEach(function (x) {
-    x.sets.forEach(function (st) {
-      if (!(st.t === 'n' || st.t === 'f') || !(st.r > 0) || !(st.w > 0) || st.r > 20) return;
-      var cur = best[st.r];
-      if (!cur || st.w > cur.w || (st.w === cur.w && x.w.start > cur.t)) best[st.r] = { w: st.w, t: x.w.start, wid: x.w.id };
+    if (mode === 'cur' && !isCur(x.w.start)) return;
+    x.sets.forEach(function (s2) {
+      if (!(s2.t === 'n' || s2.t === 'f') || !(s2.r > 0) || !(s2.w > 0) || s2.r > 20) return;
+      var cur = best[s2.r];
+      if (!cur || s2.w > cur.w || (s2.w === cur.w && x.w.start > cur.t)) best[s2.r] = { w: s2.w, t: x.w.start, wid: x.w.id };
     });
   });
   var reps = Object.keys(best).map(Number).sort(function (a, b) { return a - b; });
   if (!reps.length) return '';
   var top = Math.max.apply(null, reps.map(function (r) { return e1rm(best[r].w, r); }));
-  return '<div class="card rep-card"><div class="card-head"><b>횟수별 최고 기록</b><small class="muted">워밍업·드롭 제외</small></div>' +
+  var head = split
+    ? '<div class="seg sm" role="tablist"><button role="tab" aria-selected="' + (mode === 'cur') + '" class="' + (mode === 'cur' ? 'on' : '') + '" data-x="rep-gym" data-v="cur">지금 헬스장</button>' +
+      '<button role="tab" aria-selected="' + (mode === 'all') + '" class="' + (mode === 'all' ? 'on' : '') + '" data-x="rep-gym" data-v="all">전체</button></div>'
+    : '<small class="muted">워밍업·드롭 제외</small>';
+  var note = split ? (mode === 'cur' ? '헬스장 이동 뒤 기록만 · ' : '‘옛’은 예전 헬스장 기록 · ')
+    : (moves.length && !hasCur ? '지금 헬스장 기록이 아직 없어 예전 헬스장 기록을 보여줘요 · ' : '');
+  return '<div class="card rep-card"><div class="card-head"><b>횟수별 최고 기록</b>' + head + '</div>' +
     '<div class="rep-row head"><span>횟수</span><span>최고 무게</span><span>예상 1RM</span><span>날짜</span></div>' +
     reps.map(function (r) {
-      var x = best[r], e = e1rm(x.w, r);
-      return '<button class="rep-row" data-x="workout" data-wid="' + x.wid + '"><span>' + r + '회</span><b>' + fmtNum(x.w) + 'kg</b>' +
-        '<span class="' + (e >= top - 0.05 ? 'rep-top' : 'muted') + '">' + fmtNum(e) + 'kg</span><span class="muted">' + fmtShortDate(x.t) + '</span></button>';
-    }).join('') + '<p class="week-hint">줄을 누르면 그날 기록 · 예상 1RM이 가장 높은 기록은 강조</p></div>';
+      var x = best[r], e = e1rm(x.w, r), old = split && mode === 'all' && !isCur(x.t);
+      return '<button class="rep-row' + (old ? ' old' : '') + '" data-x="workout" data-wid="' + x.wid + '"><span>' + r + '회</span><b>' + fmtNum(x.w) + 'kg</b>' +
+        '<span class="' + (e >= top - 0.05 ? 'rep-top' : 'muted') + '">' + fmtNum(e) + 'kg</span><span class="muted">' + (old ? '<i class="old-tag">옛</i>' : '') + fmtShortDate(x.t) + '</span></button>';
+    }).join('') + '<p class="week-hint">' + note + (split ? '워밍업·드롭 제외 · ' : '') + '줄을 누르면 그날 기록 · 예상 1RM이 가장 높은 기록은 강조</p></div>';
 }
 function fmtShortDate(ms) {
   var d = new Date(ms);
