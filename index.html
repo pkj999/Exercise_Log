@@ -213,6 +213,13 @@ svg { flex-shrink: 0; }
 .rep-top { color: var(--accent); font-weight: 700; }
 .prev-line { font-size: 13px; color: var(--muted); margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .card.routine .btn-block { margin-bottom: 0; }
+.goal-line { display: flex; align-items: center; gap: 6px; width: 100%; margin: 6px 0 2px; padding: 7px 10px; border-radius: 10px; background: var(--card-2); color: var(--muted); font-size: 13px; text-align: left; }
+.goal-line > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-line b { color: var(--text); font-weight: 700; }
+.goal-line small { flex-shrink: 0; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--card); }
+.goal-line.k-up { background: var(--accent-soft); color: var(--accent); }
+.goal-line.k-up b { color: var(--accent); }
+.goal-line.k-down small { color: var(--warm); }
 .arch-toggle { display: flex; align-items: center; gap: 8px; width: 100%; margin: 20px 0 8px; padding: 12px 14px; border-radius: 12px; background: var(--card-2); color: var(--muted); font-size: 14px; font-weight: 700; text-align: left; }
 .arch-toggle > span { flex: 1; }
 .arch-toggle .count { font-weight: 600; margin-left: 2px; }
@@ -513,7 +520,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 17;
+var APP_VERSION = 18;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -739,6 +746,77 @@ function growthChip(g) { return g ? '<span class="gchip ' + g + '">' + (g === 'u
 function overloadChip(attr, n) { return '<button class="gchip stall" ' + attr + ' data-n="' + n + '" type="button">' + icon('up', 12) + '과부하 타이밍</button>'; }
 function stallMsg(n) { return '최근 ' + n + '번 연속 지난번보다 늘지 않았어요. 횟수·무게·세트를 늘리거나 휴식을 줄여 보세요.'; }
 
+// ---------- 다음 목표 제안 (이중 점진 과부하) ----------
+// 종목 메모의 목표 횟수 범위(예: '메인 · 8~12회')를 기준으로, 지난번(같은 헬스장) 본세트를 보고 다음 목표를 제안한다.
+//  · 기준 무게(지난번 본세트 최고 무게)로 모든 세트가 상한을 채웠으면 → 무게를 한 단계 올리고 하한부터 (up)
+//  · 기준 무게 세트는 상한을 채웠지만 더 가벼운 세트가 섞였으면 → 모든 세트를 기준 무게로 (fill)
+//  · 기준 무게 세트가 모두 하한에 못 미쳤으면 → 무게 유지, 안 되면 한 단계 낮추기 (down)
+//  · 그 밖에는 → 무게 유지하고 횟수를 상한까지 (reps)
+// 목표 범위는 따로 저장하지 않고 메모 글자에서 읽는다 — 이미 메모에 적어 쓰던 방식 그대로, 데이터 모양도 그대로.
+var RR_RE = /(\d{1,2})\s*[~\-–]\s*(\d{1,2})\s*회/;
+function repRange(note) {
+  var m = note && RR_RE.exec(note);
+  if (!m) return null;
+  var lo = Number(m[1]), hi = Number(m[2]);
+  return lo > 0 && hi >= lo && hi <= 50 ? [lo, hi] : null;
+}
+// 메모의 목표 범위를 바꾸거나(lo>0) 지운다(lo=0). 범위가 없으면 맨 앞에 붙인다
+function noteWithRange(note, lo, hi) {
+  note = (note || '').trim();
+  if (!lo) return note.replace(RR_RE, '').replace(/(\s*·\s*){2,}/g, ' · ').replace(/^\s*·\s*|\s*·\s*$/g, '').trim();
+  var t = lo + '~' + hi + '회';
+  return (RR_RE.test(note) ? note.replace(RR_RE, t) : (note ? t + ' · ' + note : t)).slice(0, 200);
+}
+// 무게 한 단계 — 이 헬스장에서 이 종목 본세트에 써 온 무게 간격 중 가장 작은 값(기구 단위 추정), 없거나 이상하면 무게대별 기본값
+function weightStep(exId, w, beforeMs) {
+  var def = w < 20 ? 1 : w < 60 ? 2.5 : 5, seen = {}, step = 0;
+  sessionsBefore(exId, beforeMs, '').forEach(function (x) { x.sets.forEach(function (st) { if (st.t !== 'w' && st.w > 0) seen[st.w] = 1; }); });
+  var ws = Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
+  for (var i = 1; i < ws.length; i++) { var d = ws[i] - ws[i - 1]; if (d > 0.01 && (!step || d < step)) step = d; }
+  return step >= def * 0.4 && step <= def * 2 ? Math.round(step * 100) / 100 : def;
+}
+// → null 또는 { kind, lo, hi, w(목표 무게), r(목표 횟수), short(한 줄), msg(설명) }
+function nextGoal(exId, note, beforeMs, excludeId) {
+  var rr = repRange(note), type = exType(exId);
+  if (!rr || (type !== 'wr' && type !== 'r')) return null;
+  var ss = sessionsBefore(exId, beforeMs, excludeId);
+  if (!ss.length) return null;
+  var lo = rr[0], hi = rr[1];
+  var main = ss[ss.length - 1].sets.filter(function (x) { return (x.t === 'n' || x.t === 'f') && x.r > 0; });
+  if (!main.length) return null;
+  var W = main.reduce(function (a, x) { return Math.max(a, x.w || 0); }, 0);
+  var atW = main.filter(function (x) { return (x.w || 0) === W; });
+  var fw = function (w) { return type === 'r' ? (w ? '+' + fmtNum(w) + 'kg' : '맨몸') : fmtNum(w) + 'kg'; };
+  var reps = main.map(function (x) { return x.r; }).join('·');
+  var g = { lo: lo, hi: hi, w: W, r: hi };
+  if (atW.every(function (x) { return x.r >= hi; })) {
+    if (atW.length === main.length) {
+      var step = type === 'r' ? 2.5 : weightStep(exId, W, beforeMs);
+      g.kind = 'up'; g.w = Math.round((W + step) * 100) / 100; g.r = lo;
+      g.short = fw(g.w) + ' × ' + lo + '회';
+      g.msg = '지난번 ' + fw(W) + '로 모든 세트 ' + hi + '회를 채웠어요. 무게를 ' + fmtNum(step) + 'kg 올리고 ' + lo + '회부터 다시 늘려 가요.';
+    } else {
+      g.kind = 'fill'; g.short = '모든 세트 ' + fw(W);
+      g.msg = '지난번 ' + fw(W) + ' 세트는 ' + hi + '회를 채웠어요(' + reps + '회). 더 가벼웠던 세트도 ' + fw(W) + '로 맞춰 보세요.';
+    }
+  } else if (atW.every(function (x) { return x.r < lo; })) {
+    g.kind = 'down'; g.r = lo; g.short = fw(W) + ' × ' + lo + '회';
+    g.msg = '지난번 ' + fw(W) + ' × ' + reps + '회로 하한 ' + lo + '회에 못 미쳤어요. 같은 무게로 ' + lo + '회를 노리고, 안 되면 무게를 한 단계 낮추세요.';
+  } else {
+    g.kind = 'reps'; g.short = fw(W) + ' × ' + hi + '회';
+    g.msg = '지난번 ' + fw(W) + ' × ' + reps + '회. 무게는 그대로 두고 모든 세트가 ' + hi + '회가 되면 무게를 올려요.';
+  }
+  return g;
+}
+var GOAL_LABEL = { up: '무게 올리기', fill: '세트 맞추기', down: '무게 유지', reps: '횟수 늘리기' };
+// 블록 아래 한 줄: '목표 8~12회 · 다음 30kg × 8회'
+function goalLineHtml(note, g, attr) {
+  var rr = repRange(note);
+  if (!rr) return '';
+  return '<button class="goal-line' + (g ? ' k-' + g.kind : '') + '" ' + attr + '>' + icon('up', 13) +
+    '<span>목표 ' + rr[0] + '~' + rr[1] + '회' + (g ? ' · <b>다음 ' + esc(g.short) + '</b>' : '') + '</span>' +
+    (g ? '<small>' + GOAL_LABEL[g.kind] + '</small>' : '') + '</button>';
+}
 // '이전' 값 짝짓기 — 워밍업은 지난 워밍업과, 나머지(일반·드롭·실패)는 지난 본세트와 각각 순서대로 맞춘다.
 // 순번만으로 맞추면 이번에 워밍업을 하나 더 넣었을 때 워밍업 줄에 지난 본세트 무게가 보이는 문제가 있었다.
 function prevFor(prev, sets, j) {
@@ -1724,6 +1802,7 @@ function blockHtml(b, i, ed) {
     '<span class="js-gchip">' + blockChips(b, ed) + '</span>' +
     '<button class="icon-btn" data-e="block-menu" aria-label="종목 메뉴">' + icon('more', 20) + '</button></div>' +
     '<input class="block-note" data-bn maxlength="200" value="' + esc(b.note || '') + '" placeholder="' + esc(notePlaceholder(b.exId, ed)) + '">';
+  if (ed.mode !== 'edit') h += goalLineHtml(b.note, nextGoal(b.exId, b.note, ed.mode === 'routine' ? Infinity : o.start, o.id), 'data-e="goal"');
   if (ed.mode !== 'edit' && ss.on && !ss.last) {
     h += '<p class="rest-chip ss-next">' + icon('dn', 14) + '휴식 없이 다음 종목으로</p>';
   } else if (ed.mode !== 'edit') {
@@ -1946,6 +2025,7 @@ function bindEditor(el, ed, page) {
         break;
       case 'check': toggleCheck(c, ed, el, changed); break;
       case 'stall-info': toast(stallMsg(btn.getAttribute('data-n')), 3500); break;
+      case 'goal': goalMenu(c.b, ed, changed, rerender); break;
       case 'set-memo': editSetMemo(c.b.sets[c.j], changed, rerender); break;
       case 'rest-minus': adjustRest(-15); break;
       case 'rest-plus': adjustRest(15); break;
@@ -2023,6 +2103,9 @@ function blockMenu(bi, ed, changed, rerender) {
       changed(); rerender();
     } });
   }
+  if (ed.mode !== 'edit' && (exType(list[bi].exId) === 'wr' || exType(list[bi].exId) === 'r')) {
+    items.push({ label: repRange(list[bi].note) ? '목표 횟수 바꾸기' : '목표 횟수 정하기', icon: 'up', onClick: function () { rangeSheet(list[bi], ed, changed, rerender); } });
+  }
   if (exType(list[bi].exId) === 'wr') items.push({ label: '워밍업 세트 자동 추가', icon: 'flame', onClick: function () { addWarmups(list[bi], ed, changed, rerender); } });
   items.push(
     { label: '종목 교체', icon: 'swap', onClick: function () {
@@ -2079,6 +2162,72 @@ function tidySS(list) {
 }
 
 // 지난 기록과 세트 수를 맞추고(모자라면 추가), 비어 있는 칸만 지난 값으로 채운다 — 직접 입력한 값은 그대로 둔다
+// 목표 줄을 눌렀을 때 — 설명 + (운동 중이면) 제안대로 채우기 + 목표 횟수 바꾸기
+function goalMenu(b, ed, changed, rerender) {
+  var live = ed.mode === 'live';
+  var g = nextGoal(b.exId, b.note, ed.mode === 'routine' ? Infinity : ed.obj.start, ed.obj.id);
+  var items = [];
+  if (live && g && (g.kind === 'up' || g.kind === 'fill' || g.kind === 'down')) {
+    items.push({ label: '아직 안 한 본세트에 채우기 (' + g.short + ')', icon: 'check', onClick: function () {
+      var n = applyGoal(b, g);
+      changed(); rerender();
+      toast(n ? n + '세트에 채웠어요' : '채울 세트가 없어요 (모두 완료)');
+    } });
+  }
+  items.push({ label: '목표 횟수 바꾸기', icon: 'edit', onClick: function () { rangeSheet(b, ed, changed, rerender); } });
+  actionSheet(g ? g.msg : '지금 헬스장에서 이 종목 기록이 쌓이면 다음 목표를 알려 드려요.', items);
+}
+// 체크 안 한 본세트(일반·실패)에 목표 무게(와 올릴 때는 하한 횟수)를 넣는다 → 채운 세트 수
+function applyGoal(b, g) {
+  var n = 0;
+  b.sets.forEach(function (st) {
+    if (st.done || (st.t !== 'n' && st.t !== 'f')) return;
+    st.w = g.w;
+    if (g.kind === 'up' || g.kind === 'down') st.r = g.r;
+    n++;
+  });
+  return n;
+}
+// 목표 횟수 범위 정하기 — 메모의 'N~M회'를 바꾼다. 운동 중이면 그 루틴의 같은 종목 메모에도 반영
+function rangeSheet(b, ed, changed, rerender) {
+  var rr = repRange(b.note) || [8, 12];
+  var lo = rr[0], hi = rr[1];
+  function body() {
+    return '<div class="sheet-title">목표 횟수 · ' + esc(exName(b.exId)) + '</div>' +
+      '<p class="hint left">세트마다 이 범위 안에서 하고, 모든 세트가 상한을 채우면 무게를 올리라고 알려 드려요. 종목 메모에 \u2018' + lo + '~' + hi + '회\u2019로 적혀요.</p>' +
+      '<div class="row"><span class="list-main"><b>하한</b></span><span class="stepper"><button class="step-btn" data-g="lo-">−</button><b class="step-val">' + lo + '회</b><button class="step-btn" data-g="lo+">+</button></span></div>' +
+      '<div class="row"><span class="list-main"><b>상한</b></span><span class="stepper"><button class="step-btn" data-g="hi-">−</button><b class="step-val">' + hi + '회</b><button class="step-btn" data-g="hi+">+</button></span></div>' +
+      '<div class="sheet-row">' + (repRange(b.note) ? '<button class="btn btn-secondary" data-g="clear">목표 없애기</button>' : '<button class="btn btn-secondary" data-g="cancel">취소</button>') +
+      '<button class="btn btn-primary" data-g="save">저장</button></div>';
+  }
+  function apply(nlo, nhi) {
+    b.note = noteWithRange(b.note, nlo, nhi);
+    var msg = nlo ? '목표 ' + nlo + '~' + nhi + '회로 정했어요' : '목표 횟수를 없앴어요';
+    if (ed.mode === 'live' && ed.obj.routineId) {
+      var r = data.routines.find(function (x) { return x.id === ed.obj.routineId; });
+      var rb = r && r.exercises.find(function (x) { return x.exId === b.exId; });
+      if (rb) { rb.note = noteWithRange(rb.note, nlo, nhi); save(); msg += ' · 루틴에도 반영'; }
+    }
+    changed(); rerender(); toast(msg);
+  }
+  showSheet(body(), function (box) {
+    box.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-g]');
+      if (!t) return;
+      var a = t.getAttribute('data-g');
+      if (a === 'cancel') { hideSheet(); return; }
+      if (a === 'clear') { hideSheet(); apply(0, 0); return; }
+      if (a === 'save') { hideSheet(); apply(lo, hi); return; }
+      if (a === 'lo-') lo = Math.max(1, lo - 1);
+      if (a === 'lo+') lo = Math.min(30, lo + 1);
+      if (a === 'hi-') hi = Math.max(1, hi - 1);
+      if (a === 'hi+') hi = Math.min(50, hi + 1);
+      if (a.indexOf('lo') === 0 && hi < lo) hi = lo;
+      if (a.indexOf('hi') === 0 && lo > hi) lo = hi;
+      box.innerHTML = body();
+    });
+  });
+}
 function fillFromPrev(b, prev, live) {
   while (b.sets.length < prev.length) {
     var ns = { t: prev[b.sets.length].t };
@@ -2834,6 +2983,7 @@ function openRoutineDetail(id) {
       h += '<div class="card' + (ss.on ? ' ss' : '') + '"><div class="card-head"><button class="block-name" data-r="ex" data-ex="' + b.exId + '">' + ssTag(r.exercises, bi) + esc(exName(b.exId)) + '</button>' +
         '<small class="muted">' + (ss.on && !ss.last ? '휴식 없이 다음 종목' : icon('clock', 13) + ' 휴식 ' + fmtRest(rest)) + '</small></div>' +
         (memo ? '<p class="meta">' + (b.note ? '' : '지난 메모: ') + esc(memo) + '</p>' : '') +
+        goalLineHtml(b.note, nextGoal(b.exId, b.note, Infinity, ''), 'data-r="goal" data-bi="' + bi + '"') +
         '<div class="set-list">' + b.sets.map(function (st) {
           if (st.t !== 'w') no++;
           return '<div class="set-line"><span class="set-badge t-' + st.t + '">' + setBadge(st.t, no) + '</span><span>' + (hasValue(st) ? esc(fmtSet(st, type)) : '<span class="muted">값 없음</span>') + '</span></div>';
@@ -2853,6 +3003,7 @@ function openRoutineDetail(id) {
     var act = b.getAttribute('data-r');
     if (act === 'menu') routineMenu(r, page);
     else if (act === 'start') startWorkout(r);
+    else if (act === 'goal') { var gg = nextGoal(r.exercises[+b.getAttribute('data-bi')].exId, r.exercises[+b.getAttribute('data-bi')].note, Infinity, ''); toast(gg ? gg.msg : '지금 헬스장에서 이 종목 기록이 쌓이면 다음 목표를 알려 드려요.', 4500); }
     else if (act === 'ex' && exById(b.getAttribute('data-ex'))) openExerciseDetail(b.getAttribute('data-ex'));
     else if (act === 'g-metric') { growthState.metric = b.getAttribute('data-v'); page.render(); }
     else if (act === 'g-period') { growthState.period = b.getAttribute('data-v'); page.render(); }
