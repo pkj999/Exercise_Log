@@ -1,0 +1,424 @@
+#!/usr/bin/env node
+/* =========================================================================
+ * 운동일지 자동 점검 (스모크 테스트)
+ *
+ *   node tests/smoke.js            # 전체 점검
+ *   node tests/smoke.js --shots    # 화면 캡처도 tests/out/에 저장
+ *   node tests/smoke.js --data 기록.json   # 실제 기록 파일로 화면 점검만 (가상 기록 전용 항목은 건너뜀)
+ *
+ * index.html을 고친 뒤 머지하기 전에 돌린다. 하나라도 실패하면 종료 코드 1.
+ * 필요한 것: Node + Playwright(chromium). 클로드 클라우드 환경에는 이미 설치돼 있다.
+ *
+ * - 저장소 폴더를 직접 띄우는 작은 웹 서버를 만들어 index.html을 연다 (python 서버 불필요).
+ * - 저장소가 공개이므로 실제 기록은 쓰지 않고, 아래 makeFixture()가 만드는 가상 기록으로 시험한다.
+ * - GitHub 동기화는 api.github.com 요청을 가로채는 가짜 서버로 시험한다 (실제 네트워크 안 씀).
+ * - 판정에서 빼는 것: 외부 글꼴(jsdelivr) 로딩 실패 — 요청을 막아 둔다.
+ * ========================================================================= */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright');
+
+const ROOT = path.resolve(__dirname, '..');
+const OUT = path.join(__dirname, 'out');
+const args = process.argv.slice(2);
+const SHOTS = args.includes('--shots');
+const DATA_FILE = args.includes('--data') ? args[args.indexOf('--data') + 1] : null;
+const DAY = 86400000;
+
+// ---------- 결과 모으기 ----------
+const results = [];
+let page = null;
+async function check(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log('  ✓ ' + name + ' (' + (Date.now() - t0) + 'ms)');
+  } catch (e) {
+    results.push({ name, ok: false, err: e.message });
+    console.log('  ✗ ' + name + '\n      → ' + String(e.message).split('\n')[0]);
+    if (page) {
+      fs.mkdirSync(OUT, { recursive: true });
+      await page.screenshot({ path: path.join(OUT, 'FAIL-' + name.replace(/[^\w가-힣]+/g, '_') + '.png') }).catch(() => {});
+    }
+  }
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function eq(a, b, msg) { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(msg + ' — 기대 ' + JSON.stringify(b) + ', 실제 ' + JSON.stringify(a)); }
+async function shot(p, name) {
+  if (!SHOTS) return;
+  fs.mkdirSync(OUT, { recursive: true });
+  await p.screenshot({ path: path.join(OUT, name + '.png') });
+}
+
+// ---------- 정적 웹 서버 ----------
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png' };
+function startServer() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      let p = decodeURIComponent(req.url.split('?')[0]);
+      if (p === '/') p = '/index.html';
+      const f = path.join(ROOT, p);
+      if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' });
+      fs.createReadStream(f).pipe(res);
+    });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+}
+
+// ---------- 가상 기록 ----------
+// 다음 목표 제안 4종이 각각 한 번씩 나오도록 마지막 기록(헬스장 이동 후)을 정해 둔다:
+//   벤치프레스 60kg × 12·12·12 (8~12회)  → up   : 62.5kg × 8회 (이 헬스장 본세트 간격 2.5kg)
+//   사이드레터럴레이즈 10×15, 8×15 (12~15회) → fill : 모든 세트 10kg
+//   스쿼트 100kg × 7·6 (8~10회)           → down : 100kg × 8회
+//   풀업(맨몸) 8·7·6 (6~10회)             → reps : 맨몸 × 10회
+function makeFixture(now) {
+  const t = Date.UTC(2026, 0, 1);
+  const ex = [
+    { id: 'e1', name: '벤치프레스', muscle: '가슴', type: 'wr', u: t },
+    { id: 'e2', name: '렛풀다운', muscle: '등', type: 'wr', u: t },
+    { id: 'e3', name: '스쿼트', muscle: '하체', type: 'wr', u: t },
+    { id: 'e4', name: '사이드레터럴레이즈', muscle: '어깨', type: 'wr', u: t },
+    { id: 'e5', name: '풀업', muscle: '등', type: 'r', u: t },
+    { id: 'e6', name: '원암 덤벨로우', muscle: '등', type: 'wr', uni: true, u: t },
+    { id: 'e7', name: '플랭크', muscle: '코어', type: 't', u: t },
+    { id: 'e8', name: '런닝머신', muscle: '유산소', type: 'dt', u: t }
+  ];
+  const S = (w, r, tt) => ({ t: tt || 'n', w, r });
+  const routines = [
+    { id: 'rA', name: 'A · 상체', fav: true, u: t, exercises: [
+      { exId: 'e1', note: '메인 · 8~12회', rest: 120, sets: [S(40, 10, 'w'), S(60, 10), S(60, 10), S(60, 10)] },
+      { exId: 'e4', note: '12~15회', rest: null, sets: [S(8, 15), S(8, 15)] },
+      { exId: 'e5', note: '6~10회', rest: null, sets: [{ t: 'n', r: 8 }, { t: 'n', r: 8 }, { t: 'n', r: 8 }] },
+      { exId: 'e2', note: '', rest: null, ss: 's1', sets: [S(50, 10), S(50, 10)] },
+      { exId: 'e6', note: '', rest: null, ss: 's1', sets: [S(20, 10), S(20, 10)] }
+    ] },
+    { id: 'rB', name: 'B · 하체', fav: false, u: t, exercises: [
+      { exId: 'e3', note: '8~10회', rest: 150, sets: [S(60, 8, 'w'), S(100, 8), S(100, 8)] },
+      { exId: 'e7', note: '', rest: 60, sets: [{ t: 'n', s: 60 }, { t: 'n', s: 60 }] },
+      { exId: 'e8', note: '', rest: 0, sets: [{ t: 'n', d: 3, s: 1200 }] }
+    ] },
+    { id: 'rC', name: '옛 루틴', fav: false, u: t, exercises: [
+      { exId: 'e2', note: '', rest: null, sets: [S(40, 12), S(40, 12)] }
+    ] }
+  ];
+  const workouts = [];
+  let n = 0;
+  function wk(daysAgo, rid, blocks) {
+    const start = now - daysAgo * DAY - 2 * 3600000;
+    workouts.push({ id: 'w' + (++n), name: rid === 'rA' ? 'A · 상체' : 'B · 하체', routineId: rid, start, end: start + 60 * 60000, note: '', u: t, exercises: blocks });
+  }
+  const B = (exId, sets, extra) => Object.assign({ exId, note: '', rest: null, sets }, extra || {});
+  // 헬스장 이동(28일 전) 이전: 예전 기구로 다른 무게
+  for (let i = 0; i < 8; i++) {
+    const d = 84 - i * 7;
+    wk(d, 'rA', [B('e1', [S(40, 10, 'w'), S(50 + i, 10), S(50 + i, 9), S(50 + i, 8)]), B('e4', [S(6, 15), S(6, 14)]), B('e5', [{ t: 'n', r: 5 + (i % 3) }, { t: 'n', r: 5 }]),
+      B('e2', [S(45, 10), S(45, 10)], { ss: 's1' }), B('e6', [S(18, 10), S(18, 10)], { ss: 's1' })]);
+    wk(d - 3, 'rB', [B('e3', [S(60, 8, 'w'), S(90 + i, 8), S(90 + i, 8)]), B('e7', [{ t: 'n', s: 45 + i * 5 }]), B('e8', [{ t: 'n', d: 3, s: 1300 - i * 10 }])]);
+  }
+  // 이동 후
+  wk(24, 'rA', [B('e1', [S(40, 10, 'w'), S(57.5, 10), S(57.5, 9), S(57.5, 8)]), B('e4', [S(8, 14), S(8, 13)]), B('e5', [{ t: 'n', r: 7 }, { t: 'n', r: 6 }])]);
+  wk(21, 'rB', [B('e3', [S(60, 8, 'w'), S(100, 8), S(100, 7)]), B('e7', [{ t: 'n', s: 70 }])]);
+  wk(14, 'rA', [B('e1', [S(40, 10, 'w'), S(60, 11), S(60, 10), S(60, 10)]), B('e4', [S(8, 15), S(8, 14)]), B('e5', [{ t: 'n', r: 8 }, { t: 'n', r: 6 }])]);
+  wk(10, 'rB', [B('e3', [S(60, 8, 'w'), S(100, 8), S(100, 8)]), B('e7', [{ t: 'n', s: 75 }])]);
+  wk(4, 'rA', [B('e1', [S(40, 10, 'w'), S(60, 12), S(60, 12), S(60, 12)], { note: '그립 넓게' }), B('e4', [S(10, 15), S(8, 15)]), B('e5', [{ t: 'n', r: 8 }, { t: 'n', r: 7 }, { t: 'n', r: 6, m: '마지막 세트 반동' }]),
+    B('e2', [S(50, 10), S(50, 10)], { ss: 's1' }), B('e6', [S(20, 10), S(20, 10)], { ss: 's1' })]);
+  wk(1, 'rB', [B('e3', [S(60, 8, 'w'), S(100, 7), S(100, 6)]), B('e7', [{ t: 'n', s: 80 }]), B('e8', [{ t: 'n', d: 3.2, s: 1200 }])]);
+  const move = new Date(now - 28 * DAY);
+  const pad = (x) => (x < 10 ? '0' : '') + x;
+  return {
+    v: 1, exercises: ex, routines, workouts, deleted: {},
+    settings: { rest: 90, sound: false, vibrate: false, theme: 'auto', prefillPrev: true, restNotify: false, u: t,
+      gymMoves: [move.getFullYear() + '-' + pad(move.getMonth() + 1) + '-' + pad(move.getDate())],
+      setTargets: { '가슴': 10, '등': 12, '어깨': 10, '하체': 10, '팔': 8, '코어': 0, '유산소': 0, '전신': 0, '기타': 0 } }
+  };
+}
+// 오래 쓴 경우(약 3년치) — 같은 기록을 과거로 복제
+function makeBig(base) {
+  const d = JSON.parse(JSON.stringify(base));
+  const src = d.workouts.slice();
+  for (let rep = 1; rep <= 18; rep++) src.forEach((w) => {
+    const c = JSON.parse(JSON.stringify(w)); c.id = w.id + 'r' + rep; c.start -= rep * 100 * DAY; c.end -= rep * 100 * DAY; d.workouts.push(c);
+  });
+  return d;
+}
+
+// ---------- 가짜 GitHub ----------
+// opts.delay: PUT 처리 지연(ms) / opts.failAfter: 이 횟수만큼 성공한 뒤 PUT은 네트워크 실패
+async function fakeGitHub(ctx, initial, opts) {
+  opts = opts || {};
+  const gh = { file: initial, sha: 's0', n: 0, puts: 0, ok: 0 };
+  await ctx.route('https://api.github.com/**', async (r) => {
+    const req = r.request();
+    if (req.method() === 'GET') {
+      if (!req.url().includes('/contents/')) return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: gh.sha, content: Buffer.from(gh.file).toString('base64'), size: gh.file.length }) });
+    }
+    gh.puts++;
+    const body = JSON.parse(req.postData());
+    if (body.sha !== gh.sha) return r.fulfill({ status: 409, contentType: 'application/json', body: '{}' });
+    if (opts.delay) await new Promise((x) => setTimeout(x, opts.delay));
+    if (opts.failAfter != null && gh.ok >= opts.failAfter) return r.abort('failed');
+    gh.file = Buffer.from(body.content, 'base64').toString(); gh.sha = 's' + (++gh.n); gh.ok++;
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: { sha: gh.sha } }) });
+  });
+  return gh;
+}
+
+// ---------- 공용 ----------
+const pageErrors = [];
+async function newPage(browser, data, opts) {
+  opts = opts || {};
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR', timezoneId: 'Asia/Seoul', colorScheme: opts.dark ? 'dark' : 'light', hasTouch: true });
+  ctx.setDefaultTimeout(8000);   // 실패할 때 30초씩 기다리지 않게
+  await ctx.route(/jsdelivr/, (r) => r.abort());
+  if (opts.github) await ctx.addInitScript(() => { localStorage.setItem('wt-github-cfg', JSON.stringify({ owner: 'o', repo: 'r', branch: 'main', token: 'x' })); });
+  const gh = opts.github ? await fakeGitHub(ctx, JSON.stringify(data), opts.github) : null;
+  const p = await ctx.newPage();
+  p.on('pageerror', (e) => pageErrors.push((opts.label || '') + ' ' + e.message));
+  if (!opts.github) await p.addInitScript((d) => { if (!localStorage.getItem('exercise-log-v1')) localStorage.setItem('exercise-log-v1', d); }, JSON.stringify(data));
+  await p.goto(BASE);
+  await p.waitForFunction(() => document.querySelector('#view') && document.querySelector('#view').children.length > 0);
+  await p.waitForTimeout(300);
+  return { ctx, p, gh };
+}
+const tab = (p, t) => p.click('.tab-btn[data-tab="' + t + '"]').then(() => p.waitForTimeout(150));
+const noOverflow = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+let BASE = '';
+
+(async () => {
+  const srv = await startServer();
+  BASE = 'http://127.0.0.1:' + srv.address().port + '/';
+  const browser = await chromium.launch();
+  const now = Date.now();
+  const fixture = DATA_FILE ? JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) : makeFixture(now);
+  const FIX = !DATA_FILE;   // 가상 기록 전용 항목을 돌릴지
+  console.log('운동일지 자동 점검 — ' + (FIX ? '가상 기록' : DATA_FILE) + '\n');
+
+  // ===== 화면 =====
+  console.log('[화면]');
+  for (const dark of [false, true]) {
+    const label = dark ? '다크' : '라이트';
+    const { ctx, p } = await newPage(browser, fixture, { dark, label });
+    page = p;
+    await check(label + ': 네 탭과 통계가 그려지고 가로로 넘치지 않음', async () => {
+      for (const t of ['workout', 'history', 'exercises', 'settings']) {
+        await tab(p, t);
+        assert((await p.locator('#view').innerText()).trim().length > 20, t + ' 탭이 비어 있음');
+        assert(await noOverflow(p), t + ' 탭이 가로로 넘침');
+        await shot(p, label + '-' + t);
+      }
+      await tab(p, 'history');
+      await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(150);
+      assert(await p.locator('.stat-grid').count(), '통계 화면 요약 카드가 없음');
+      assert(await noOverflow(p), '통계 화면이 가로로 넘침');
+      await shot(p, label + '-stats');
+      await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
+    });
+    if (!dark) {
+      await check('설정 탭 하단 버전 표시가 APP_VERSION·APP_BUILD_DATE와 같음', async () => {
+        await tab(p, 'settings');
+        const v = await p.evaluate(() => ({ v: APP_VERSION, d: APP_BUILD_DATE, text: document.body.innerText }));
+        assert(/^\d{4}-\d{2}-\d{2}$/.test(v.d), 'APP_BUILD_DATE 형식이 YYYY-MM-DD가 아님: ' + v.d);
+        assert(v.text.includes('운동일지 ver.' + v.v + ' · ' + v.d), '설정 탭에 "운동일지 ver.' + v.v + ' · ' + v.d + '"가 없음');
+      });
+      await check('상세 화면(루틴·운동 기록·종목·캘린더 날짜)이 열리고 닫힘', async () => {
+        await tab(p, 'workout');
+        await p.locator('[data-a="open-routine"]').first().click(); await p.waitForTimeout(300);
+        assert(await p.locator('.page.in').count() === 1, '루틴 상세가 안 열림');
+        assert(await noOverflow(p), '루틴 상세가 가로로 넘침');
+        await shot(p, 'routine-detail');
+        await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+        await tab(p, 'history');
+        await p.locator('[data-a="open-workout"]').first().click(); await p.waitForTimeout(300);
+        assert((await p.locator('.page.in').last().innerText()).includes('세트'), '운동 기록 상세 내용이 없음');
+        await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+        await p.locator('[data-a="cal-day"]').first().click(); await p.waitForTimeout(200);
+        await tab(p, 'exercises');
+        await p.locator('[data-a="open-ex"]').first().click(); await p.waitForTimeout(300);
+        assert(await p.locator('.page.in').count() === 1, '종목 상세가 안 열림');
+        await shot(p, 'exercise-detail');
+        await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+        assert(await p.locator('.page.in').count() === 0, '상세 화면이 닫히지 않음');
+      });
+    }
+    await ctx.close();
+  }
+
+  // ===== 운동 진행 =====
+  if (FIX) {
+    console.log('\n[운동 진행]');
+    const { ctx, p } = await newPage(browser, fixture, { label: '운동' });
+    page = p;
+    await check('루틴 시작 → 지난 기록(같은 헬스장)으로 자동 채움', async () => {
+      await p.locator('.card.routine', { has: p.locator('.card-head b', { hasText: 'A · 상체' }) }).locator('[data-a="start-routine"]').click();
+      await p.waitForTimeout(400);
+      eq(await p.locator('.page.in section.block').count(), 5, '블록 수');
+      const first = await p.evaluate(() => active.exercises[0].sets.map((s) => s.w + 'x' + s.r));
+      eq(first, ['40x10', '60x12', '60x12', '60x12'], '벤치프레스 자동 채움');
+    });
+    await check('세트 체크 → 휴식 타이머와 볼륨 표시', async () => {
+      await p.locator('.page.in [data-e="check"]').nth(1).click(); await p.waitForTimeout(300);
+      assert(await p.locator('.page.in .rest-bar:not([hidden])').count(), '휴식 바가 안 보임');
+      eq(await p.locator('.page.in .js-vol').innerText(), '720kg', '볼륨');
+      await shot(p, 'live');
+    });
+    await check('다음 목표 줄 표시와 "채우기"', async () => {
+      const lines = await p.locator('.page.in .goal-line').allInnerTexts();
+      assert(lines.some((x) => x.includes('다음 62.5kg × 8회')), '벤치프레스 목표 줄이 없음: ' + lines.join(' / '));
+      await p.locator('.page.in section.block').nth(0).locator('[data-e="goal"]').click(); await p.waitForTimeout(200);
+      await p.locator('#sheet-box .sheet-item', { hasText: '채우기' }).click(); await p.waitForTimeout(200);
+      eq(await p.evaluate(() => active.exercises[0].sets.map((s) => s.w + 'x' + s.r)), ['40x10', '60x12', '62.5x8', '62.5x8'], '채운 뒤(워밍업·완료 세트 제외)');
+    });
+    await check('최소화 → 운동 탭엔 "진행 중" 카드만, 다른 탭엔 이어하기 바', async () => {
+      await p.locator('.page.in [data-e="back"]').click(); await p.waitForTimeout(400);
+      assert(await p.locator('.card.resume').count(), '진행 중 카드가 없음');
+      assert(await p.evaluate(() => $('minibar').hidden), '운동 탭에 이어하기 바가 보임');
+      await tab(p, 'history');
+      assert(await p.evaluate(() => !$('minibar').hidden), '기록 탭에 이어하기 바가 안 보임');
+      await p.click('#minibar'); await p.waitForTimeout(400);
+    });
+    await check('완료 → 체크한 세트만 기록에 저장', async () => {
+      const before = await p.evaluate(() => data.workouts.length);
+      await p.locator('.page.in [data-e="finish"]').click(); await p.waitForTimeout(300);
+      await p.locator('#sheet-box [data-c="1"]').click(); await p.waitForTimeout(500);
+      const r = await p.evaluate(() => ({ n: data.workouts.length, active: !!active, last: data.workouts[data.workouts.length - 1] }));
+      eq(r.n, before + 1, '기록 수');
+      assert(!r.active, '진행 중 운동이 남아 있음');
+      eq(r.last.exercises.map((b) => b.sets.length), [1], '저장된 세트(체크한 1세트만)');
+      const saved = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
+      assert(saved.workouts.length === before + 1, '로컬 저장에 반영되지 않음');
+    });
+    await ctx.close();
+  }
+
+  // ===== 루틴·제안 =====
+  if (FIX) {
+    console.log('\n[루틴 · 다음 목표]');
+    const { ctx, p } = await newPage(browser, fixture, { label: '루틴' });
+    page = p;
+    await check('루틴 보관 → 되돌리기 → 보관함 → 꺼내기', async () => {
+      const count = () => p.evaluate(() => ({ live: document.querySelectorAll('.card.routine').length, toggle: !!document.querySelector('.arch-toggle') }));
+      eq(await count(), { live: 3, toggle: false }, '처음');
+      const fav = p.locator('.card.routine').first();
+      await fav.locator('[data-a="routine-menu"]').click(); await p.waitForTimeout(200);
+      await p.locator('#sheet-box .sheet-item', { hasText: '보관하기' }).click(); await p.waitForTimeout(200);
+      eq(await count(), { live: 2, toggle: true }, '보관 후');
+      eq(await p.evaluate(() => ({ a: data.routines[0].arch, f: data.routines[0].fav })), { a: true, f: false }, '보관하면 즐겨찾기 해제');
+      await p.click('.toast-act'); await p.waitForTimeout(200);
+      eq(await p.evaluate(() => ({ a: !!data.routines[0].arch, f: data.routines[0].fav })), { a: false, f: true }, '되돌리기');
+      const old = p.locator('.card.routine', { has: p.locator('.card-head b', { hasText: '옛 루틴' }) });
+      await old.locator('[data-a="routine-menu"]').click(); await p.waitForTimeout(200);
+      await p.locator('#sheet-box .sheet-item', { hasText: '보관하기' }).click(); await p.waitForTimeout(200);
+      await p.click('.arch-toggle'); await p.waitForTimeout(200);
+      eq(await p.locator('.arch-row').count(), 1, '보관함 줄 수');
+      await shot(p, 'archive');
+      const saved = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
+      eq(saved.routines.filter((r) => 'arch' in r).map((r) => r.name), ['옛 루틴'], 'arch 키는 보관한 루틴에만');
+      await p.click('.arch-row [data-a="routine-unarch"]'); await p.waitForTimeout(200);
+      eq(await count(), { live: 3, toggle: false }, '꺼낸 뒤');
+    });
+    await check('다음 목표 제안 4종(up·fill·down·reps) 계산', async () => {
+      const g = await p.evaluate(() => {
+        const f = (id, note) => { const x = nextGoal(id, note, Infinity, ''); return x && x.kind + ' ' + x.short; };
+        return [f('e1', '8~12회'), f('e4', '12~15회'), f('e3', '8~10회'), f('e5', '6~10회'), f('e2', '')];
+      });
+      eq(g, ['up 62.5kg × 8회', 'fill 모든 세트 10kg', 'down 100kg × 8회', 'reps 맨몸 × 10회', null], '제안');
+    });
+    await check('메모의 목표 범위 바꾸기·지우기', async () => {
+      const r = await p.evaluate(() => [noteWithRange('메인 · 8~12회', 10, 15), noteWithRange('메인 · 8~12회', 0), noteWithRange('A · 10~12회 · 또는 B', 0),
+        noteWithRange('', 8, 12), noteWithRange('스트랩(2~)', 8, 10), repRange('스트랩(2~)'), repRange('8-12회')]);
+      eq(r, ['메인 · 10~15회', '메인', 'A · 또는 B', '8~12회', '8~10회 · 스트랩(2~)', null, [8, 12]], 'noteWithRange/repRange');
+    });
+    await ctx.close();
+  }
+
+  // ===== 데이터 =====
+  if (FIX) {
+    console.log('\n[데이터]');
+    const { ctx, p } = await newPage(browser, fixture, { label: '데이터' });
+    page = p;
+    await check('선택 필드(uni·ss·m·arch)는 값이 있을 때만 저장', async () => {
+      await p.evaluate(() => { data.settings.rest = 95; save(); });
+      const d = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
+      eq(d.exercises.filter((e) => 'uni' in e).map((e) => e.id), ['e6'], 'uni');
+      const blocks = d.workouts.concat(d.routines).flatMap((w) => w.exercises);
+      assert(blocks.every((b) => !('ss' in b) || b.ss), '빈 ss가 저장됨');
+      assert(blocks.flatMap((b) => b.sets).every((s) => !('m' in s) || s.m), '빈 세트 메모(m)가 저장됨');
+      assert(d.routines.every((r) => !('arch' in r)), '보관 안 한 루틴에 arch가 저장됨');
+      assert(blocks.flatMap((b) => b.sets).every((s) => !('done' in s) && !('pr' in s)), '화면용 값(done/pr)이 저장됨');
+    });
+    await check('합치기(mergeSync): 나중에 고친 쪽 우선, 삭제 기록 반영, 쓰는 종목은 살림', async () => {
+      const r = await p.evaluate(() => {
+        const a = normalize(JSON.parse(JSON.stringify(data))), b = normalize(JSON.parse(JSON.stringify(data)));
+        a.routines[0].name = '이 기기'; a.routines[0].u = 100;
+        b.routines[0].name = '다른 기기'; b.routines[0].u = 200;
+        b.routines = b.routines.filter((x) => x.id !== 'rC'); b.deleted.rC = Date.now();
+        a.exercises = a.exercises.filter((x) => x.id !== 'e1'); a.deleted.e1 = Date.now();
+        const m = mergeSync(a, b);
+        return { name: m.routines[0].name, hasC: m.routines.some((x) => x.id === 'rC'), hasE1: m.exercises.some((x) => x.id === 'e1') };
+      });
+      eq(r, { name: '다른 기기', hasC: false, hasE1: true }, '합친 결과');
+    });
+    await ctx.close();
+  }
+
+  // ===== 동기화 =====
+  if (FIX) {
+    console.log('\n[GitHub 동기화 (가짜 서버)]');
+    await check('연속 저장 중 두 번째 업로드가 실패해도 변경이 남음 (대기 표시·사본 유지)', async () => {
+      const { ctx, p, gh } = await newPage(browser, fixture, { github: { delay: 500, failAfter: 1 }, label: '동기화1' });
+      page = p;
+      await p.evaluate(() => { data.routines[0].name = '첫째'; save(); setTimeout(() => { data.routines[0].name = '둘째'; save(); }, 80); });
+      await p.waitForTimeout(2500);
+      const st = await p.evaluate(() => ({ pending: store.hasPending(), chip: !document.getElementById('sync-chip').hidden, cache: JSON.parse(localStorage.getItem('el-github-cache')).routines[0].name }));
+      eq(st, { pending: true, chip: true, cache: '둘째' }, '실패 뒤 상태');
+      eq(JSON.parse(gh.file).routines[0].name, '첫째', '서버에는 첫 저장만');
+      await ctx.close();
+    });
+    await check('3연속 저장 + 다른 기기 변경(409) → 최종본 업로드, 다른 기기 기록 보존', async () => {
+      const { ctx, p, gh } = await newPage(browser, fixture, { github: { delay: 300 }, label: '동기화2' });
+      page = p;
+      const o = JSON.parse(gh.file);
+      const w = JSON.parse(JSON.stringify(o.workouts[0])); w.id = 'other-device'; w.u = Date.now(); o.workouts.push(w);
+      gh.file = JSON.stringify(o); gh.sha = 'sX';
+      await p.evaluate(() => { data.routines[0].name = 'A'; save(); setTimeout(() => { data.routines[0].name = 'B'; save(); }, 40); setTimeout(() => { data.routines[1].name = 'C'; save(); }, 80); });
+      await p.waitForTimeout(3500);
+      const f = JSON.parse(gh.file);
+      eq([f.routines[0].name, f.routines[1].name, f.workouts.some((x) => x.id === 'other-device')], ['B', 'C', true], '서버 최종본');
+      eq(await p.evaluate(() => ({ mem: data.workouts.some((x) => x.id === 'other-device'), pending: store.hasPending() })), { mem: true, pending: false }, '화면 데이터·대기');
+      assert(gh.puts <= 4, '업로드가 너무 많음: ' + gh.puts + '회');
+      await ctx.close();
+    });
+  }
+
+  // ===== 속도 =====
+  console.log('\n[속도]');
+  {
+    const big = FIX ? makeBig(fixture) : fixture;
+    const { ctx, p } = await newPage(browser, big, { label: '속도' });
+    page = p;
+    await check('기록 ' + big.workouts.length + '회: 탭 전환 300ms·종목 상세 600ms 이내', async () => {
+      const ms = await p.evaluate(() => {
+        const out = {};
+        ['workout', 'history', 'exercises', 'settings'].forEach((t) => { const s = performance.now(); switchTab(t); out[t] = Math.round(performance.now() - s); });
+        const s = performance.now(); openExerciseDetail(data.exercises[0].id); out.detail = Math.round(performance.now() - s);
+        return out;
+      });
+      const slow = Object.keys(ms).filter((k) => ms[k] > (k === 'detail' ? 600 : 300));
+      assert(!slow.length, '느림: ' + slow.map((k) => k + ' ' + ms[k] + 'ms').join(', '));
+    });
+    await ctx.close();
+  }
+
+  page = null;
+  await check('점검 내내 스크립트 오류 없음', async () => { assert(!pageErrors.length, pageErrors.join(' / ')); });
+
+  await browser.close();
+  srv.close();
+  const fail = results.filter((r) => !r.ok);
+  console.log('\n' + (fail.length ? '✗ 실패 ' + fail.length + '개 / 전체 ' + results.length + '개' + ' (실패 화면: tests/out/)' : '✓ 전체 ' + results.length + '개 통과'));
+  process.exit(fail.length ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
