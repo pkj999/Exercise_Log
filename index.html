@@ -134,6 +134,9 @@ svg { flex-shrink: 0; }
 .field-row { display: flex; gap: 8px; }
 .field-row .field { flex: 1; min-width: 0; }
 .field-row .field.narrow { flex: 0 0 84px; }
+.field-row.when .field:first-child { flex: 1.1; }
+.field-row.when .field.narrow { flex: 0 0 56px; }
+.field-row.when .input { padding-left: 8px; padding-right: 6px; }
 
 .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; margin-bottom: 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
@@ -218,7 +221,8 @@ svg { flex-shrink: 0; }
 .prev-line { font-size: 13px; color: var(--muted); margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .card.routine .btn-block { margin-bottom: 0; }
 .goal-line { display: flex; align-items: center; gap: 6px; width: 100%; margin: 6px 0 2px; padding: 7px 10px; border-radius: 10px; background: var(--card-2); color: var(--muted); font-size: 13px; text-align: left; }
-.goal-line > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-line > span { flex: 1; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.goal-line b { white-space: nowrap; }
 .goal-line b { color: var(--text); font-weight: 700; }
 .goal-line small { flex-shrink: 0; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--card); }
 .goal-line.k-up { background: var(--accent-soft); color: var(--accent); }
@@ -524,7 +528,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 22;
+var APP_VERSION = 23;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -1792,7 +1796,7 @@ function renderEditor(el, ed) {
   h += '<input class="title-input" data-f="name" maxlength="40" value="' + esc(o.name) + '" placeholder="' + (routine ? '루틴 이름 (예: 상체 A)' : '운동 이름') + '">';
   if (ed.mode === 'edit') {
     var sd = new Date(o.start);
-    h += '<div class="field-row">' +
+    h += '<div class="field-row when">' +
       '<label class="field"><span>날짜</span><input type="date" class="input" data-f="date" value="' + fmtDate(sd) + '"></label>' +
       '<label class="field"><span>시작</span><input type="time" class="input" data-f="time" value="' + fmtClock(o.start) + '"></label>' +
       '<label class="field narrow"><span>소요(분)</span><input type="number" class="input" inputmode="numeric" data-f="dur" value="' + Math.round(workoutDuration(o) / 60) + '"></label></div>' +
@@ -2646,13 +2650,21 @@ function renderPickerList(el, st, opts) {
   var h = '';
   if (!data.exercises.length) h += '<p class="hint">아직 만든 종목이 없어요. 아래에서 첫 종목을 만들어 보세요.</p>';
   else if (!list.length) h += '<p class="hint">검색 결과가 없어요.</p>';
-  h += '<div class="list">' + list.map(function (e) {
-    var on = st.sel.indexOf(e.id) >= 0;
+  // 종목 탭과 같은 기준으로, 지금 쓰는 종목을 먼저 두고 예전 헬스장·안 쓴 종목은 아래에 구분 (검색 중에는 나누지 않음)
+  var us = exUsage(), mv = moveTimes(), lastMove = mv.length ? Math.max.apply(null, mv) : 0;
+  var row = function (e) {
+    var on = st.sel.indexOf(e.id) >= 0, info = [e.muscle];
+    if (e.type !== 'wr') info.push(TYPES[e.type]);
+    if (e.uni) info.push('한쪽씩');
     return '<button class="list-row' + (on ? ' on' : '') + '" data-p="row" data-id="' + e.id + '">' +
       '<span class="ex-avatar">' + esc(e.name.charAt(0)) + '</span>' +
-      '<span class="list-main"><b>' + esc(e.name) + '</b><small>' + e.muscle + ' · ' + TYPES[e.type] + (e.uni ? ' · 한쪽씩' : '') + '</small></span>' +
+      '<span class="list-main"><b>' + esc(e.name) + '</b><small>' + esc(info.join(' · ')) + '</small></span>' +
       (opts.multi ? '<span class="tick">' + (on ? icon('check', 16) : '') + '</span>' : '') + '</button>';
-  }).join('') + '</div>';
+  };
+  var liveL = st.q.trim() ? list : list.filter(function (e) { return exGroupOf(e, us, lastMove) === 'live'; });
+  var restL = st.q.trim() ? [] : list.filter(function (e) { return exGroupOf(e, us, lastMove) !== 'live'; });
+  if (liveL.length) h += '<div class="list">' + liveL.map(row).join('') + '</div>';
+  if (restL.length) h += '<h3 class="month-head">예전 헬스장 · 안 쓴 종목 <span class="count">' + restL.length + '</span></h3><div class="list">' + restL.map(row).join('') + '</div>';
   if (!opts.noCreate) h += '<button class="btn btn-secondary btn-block" data-p="create">' + icon('plus', 17) +
     (st.q.trim() && !exact ? '‘' + esc(st.q.trim()) + '’ 새 종목으로 만들기' : '새 종목 만들기') + '</button>';
   if (opts.hint) h = '<p class="hint left">' + esc(opts.hint) + '</p>' + h;
@@ -3271,6 +3283,7 @@ function weekMuscleSets(ws) {
       var n = b.sets.filter(isWork).length; if (!n) return;
       var r = res[ex.muscle] = res[ex.muscle] || { n: 0, ex: {} };
       r.n += n; r.ex[ex.name] = (r.ex[ex.name] || 0) + n;
+      (r.ids = r.ids || {})[ex.name] = ex.id;
     });
   });
   return res;
@@ -3335,7 +3348,7 @@ function openWorkoutDetail(id) {
     var h = pageHeader({ title: '운동 기록', right: '<button class="icon-btn" data-w="menu" aria-label="메뉴">' + icon('more', 20) + '</button>' }) +
       '<div class="page-body"><h2 class="detail-title">' + esc(w.name) + '</h2>' +
       '<p class="meta">' + fmtKoDate(w.start) + ' · ' + fmtClock(w.start) + '–' + fmtClock(w.end) + '</p>' +
-      '<div class="stat-grid four"><div class="stat"><small>시간</small><b>' + fmtWorkoutDur(w) + '</b></div>' +
+      '<div class="stat-grid two"><div class="stat"><small>시간</small><b>' + fmtWorkoutDur(w) + '</b></div>' +
       '<div class="stat"><small>볼륨</small><b>' + fmtVolBig(workoutVolume(w)) + '</b></div>' +
       '<div class="stat"><small>세트</small><b>' + workoutSetCount(w) + '</b></div>' +
       '<div class="stat"><small>PR</small><b>' + prs.count + '</b></div></div>' +
@@ -3588,6 +3601,7 @@ function exerciseHistory(exId) {
   });
   return out.sort(function (a, b) { return a.w.start - b.w.start; });
 }
+var METRIC_NAME = { e1rm: '예상 1RM', w: '최고 무게', vol: '그날 볼륨', r: '최고 횟수', tot: '총 횟수', s: '시간', d: '거리' };
 function openExerciseDetail(exId) {
   var st = { metric: 'e1rm' };
   var page = pushPage(function (el) {
@@ -3598,6 +3612,11 @@ function openExerciseDetail(exId) {
       '<div class="page-body"><p class="meta">' + ex.muscle + ' · ' + TYPES[type] + (ex.uni ? ' · 한쪽씩 (볼륨 ×2)' : '') + '</p>';
     var stl = stallCount(exId, Infinity, '');
     if (stl >= STALL_N) h += '<p class="stall-line">' + overloadChip('data-x="stall"', stl) + '<span>' + esc(stallMsg(stl)) + '</span></p>';
+    // 헬스장 기준: 두 헬스장 기록이 다 있으면 위쪽 숫자·횟수별 최고 기록을 [지금 헬스장 | 전체]로 (기본 지금 헬스장). 그래프는 이동선과 함께 전체
+    var gs = gymScope(hist, st), fullHist = hist;
+    if (gs.split) h += '<div class="seg wide" role="tablist"><button role="tab" aria-selected="' + (gs.mode === 'cur') + '" class="' + (gs.mode === 'cur' ? 'on' : '') + '" data-x="rep-gym" data-v="cur">지금 헬스장</button>' +
+      '<button role="tab" aria-selected="' + (gs.mode === 'all') + '" class="' + (gs.mode === 'all' ? 'on' : '') + '" data-x="rep-gym" data-v="all">전체 (예전 포함)</button></div>';
+    hist = gs.hist;
     var all = [];
     hist.forEach(function (x) { x.sets.forEach(function (s) { if (isWork(s)) all.push(s); }); });
     var mx = function (f) { return all.reduce(function (a, s) { return Math.max(a, f(s)); }, 0); };
@@ -3612,6 +3631,7 @@ function openExerciseDetail(exId) {
     else stats = [['최장 거리', fmtNum(mx(function (s) { return s.d || 0; })) + 'km'], ['최장 시간', fmtDur(mx(function (s) { return s.s || 0; }))], ['운동 횟수', hist.length + '회']];
     h += '<div class="stat-grid' + (stats.length === 4 ? ' four' : '') + '">' + stats.map(function (s) { return '<div class="stat"><small>' + s[0] + '</small><b>' + s[1] + '</b></div>'; }).join('') + '</div>';
 
+    hist = fullHist;
     if (hist.length) {
       var metrics = type === 'wr' ? [['e1rm', '예상 1RM'], ['w', '최고 무게'], ['vol', '볼륨']] : type === 'r' ? [['r', '최고 횟수'], ['tot', '총 횟수']] : type === 't' ? [['s', '최장 시간']] : [['d', '거리'], ['s', '시간']];
       if (!metrics.some(function (m) { return m[0] === st.metric; })) st.metric = metrics[0][0];
@@ -3623,7 +3643,7 @@ function openExerciseDetail(exId) {
       }).join('') : '') + '</div>' +
         '<p class="gr-sum">최근 8주 추세 ' + statusPill(stt8, type, st.metric) + '</p>' +
         trendChart(sr, st.metric) + '</div>';
-      if (type === 'wr') h += repRecordsHtml(hist, st);
+      if (type === 'wr') h += repRecordsHtml(gs);
       h += '<h3 class="month-head">기록</h3>';
       hist.slice().reverse().forEach(function (x) {
         h += '<button class="card hist-item" data-x="workout" data-wid="' + x.w.id + '"><div class="card-head"><b>' + esc(x.w.name) + growthChip(dayGrowth(exId, x.sets, x.w.start, x.w.id)) + '</b><small class="muted">' + fmtKoDate(x.w.start) + '</small></div>' +
@@ -3643,7 +3663,7 @@ function openExerciseDetail(exId) {
     else if (act === 'stall') toast(stallMsg(b.getAttribute('data-n')), 3500);
     else if (act === 'pt' && st.series) {
       var pt = st.series.pts[Number(b.getAttribute('data-i'))];
-      if (pt) toast(fmtKoDate(pt.t) + ' · ' + (pt.pos + 1) + '번째 종목' + (pt.best ? ' · ' + fmtSetShort(pt.best, st.series.type) : '') + ' → ' + fmtMetric(pt.v, st.series.type, st.metric), 3000);
+      if (pt) toast(fmtKoDate(pt.t) + ' · ' + (pt.pos + 1) + '번째 종목 · ' + METRIC_NAME[st.metric] + ' ' + fmtMetric(pt.v, st.series.type, st.metric) + (pt.best ? ' (최고 세트 ' + fmtSetShort(pt.best, st.series.type) + ')' : ''), 3000);
     }
     else if (act === 'workout') openWorkoutDetail(b.getAttribute('data-wid'));
     else if (act === 'menu') {
@@ -3663,15 +3683,20 @@ function openExerciseDetail(exId) {
 // 횟수별 최고 기록: 같은 횟수로 든 가장 무거운 무게 (워밍업·드롭 세트 제외). 시중 앱의 'Rep records'와 같은 표
 // 헬스장을 옮겼으면 기구가 달라 무게를 바로 비교할 수 없으므로 기본은 '지금 헬스장' 기록만, [지금 헬스장 | 전체]로 바꿔 볼 수 있다.
 // 전체에서는 예전 헬스장 기록 날짜에 '옛' 표시. 지금 헬스장 기록이 아직 없으면 전체를 보여주고 그렇다고 알린다.
-function repRecordsHtml(hist, st) {
+// 종목 상세의 헬스장 기준 — { split(두 헬스장 기록 다 있음), mode('cur'|'all'), hasCur, isCur(t), hist(기준에 맞는 기록) }
+// 지금 헬스장 기록이 아직 없으면 전체를 쓴다
+function gymScope(hist, st) {
   var moves = moveTimes(), curSeg = segOf(Date.now(), moves);
   var isCur = function (t) { return !moves.length || segOf(t, moves) === curSeg; };
   var hasCur = hist.some(function (x) { return isCur(x.w.start); }), hasOld = hist.some(function (x) { return !isCur(x.w.start); });
-  var split = hasCur && hasOld;                       // 두 헬스장 기록이 다 있을 때만 고를 수 있게
+  var split = hasCur && hasOld;
   var mode = split ? (st.repGym || 'cur') : (hasCur ? 'cur' : 'all');
+  return { split: split, mode: mode, hasCur: hasCur, moved: moves.length > 0, isCur: isCur,
+    hist: mode === 'cur' ? hist.filter(function (x) { return isCur(x.w.start); }) : hist };
+}
+function repRecordsHtml(gs) {
   var best = {};
-  hist.forEach(function (x) {
-    if (mode === 'cur' && !isCur(x.w.start)) return;
+  gs.hist.forEach(function (x) {
     x.sets.forEach(function (s2) {
       if (!(s2.t === 'n' || s2.t === 'f') || !(s2.r > 0) || !(s2.w > 0) || s2.r > 20) return;
       var cur = best[s2.r];
@@ -3681,19 +3706,15 @@ function repRecordsHtml(hist, st) {
   var reps = Object.keys(best).map(Number).sort(function (a, b) { return a - b; });
   if (!reps.length) return '';
   var top = Math.max.apply(null, reps.map(function (r) { return e1rm(best[r].w, r); }));
-  var head = split
-    ? '<div class="seg sm" role="tablist"><button role="tab" aria-selected="' + (mode === 'cur') + '" class="' + (mode === 'cur' ? 'on' : '') + '" data-x="rep-gym" data-v="cur">지금 헬스장</button>' +
-      '<button role="tab" aria-selected="' + (mode === 'all') + '" class="' + (mode === 'all' ? 'on' : '') + '" data-x="rep-gym" data-v="all">전체</button></div>'
-    : '<small class="muted">워밍업·드롭 제외</small>';
-  var note = split ? (mode === 'cur' ? '헬스장 이동 뒤 기록만 · ' : '‘옛’은 예전 헬스장 기록 · ')
-    : (moves.length && !hasCur ? '지금 헬스장 기록이 아직 없어 예전 헬스장 기록을 보여줘요 · ' : '');
-  return '<div class="card rep-card"><div class="card-head"><b>횟수별 최고 기록</b>' + head + '</div>' +
+  var note = gs.split ? (gs.mode === 'cur' ? '헬스장 이동 뒤 기록만 · ' : '‘옛’은 예전 헬스장 기록 · ')
+    : (gs.moved && !gs.hasCur ? '지금 헬스장 기록이 아직 없어 예전 헬스장 기록을 보여줘요 · ' : '');
+  return '<div class="card rep-card"><div class="card-head"><b>횟수별 최고 기록</b><small class="muted">워밍업·드롭 제외</small></div>' +
     '<div class="rep-row head"><span>횟수</span><span>최고 무게</span><span>예상 1RM</span><span>날짜</span></div>' +
     reps.map(function (r) {
-      var x = best[r], e = e1rm(x.w, r), old = split && mode === 'all' && !isCur(x.t);
+      var x = best[r], e = e1rm(x.w, r), old = gs.split && gs.mode === 'all' && !gs.isCur(x.t);
       return '<button class="rep-row' + (old ? ' old' : '') + '" data-x="workout" data-wid="' + x.wid + '"><span>' + r + '회</span><b>' + fmtNum(x.w) + 'kg</b>' +
         '<span class="' + (e >= top - 0.05 ? 'rep-top' : 'muted') + '">' + fmtNum(e) + 'kg</span><span class="muted">' + (old ? '<i class="old-tag">옛</i>' : '') + fmtShortDate(x.t) + '</span></button>';
-    }).join('') + '<p class="week-hint">' + note + (split ? '워밍업·드롭 제외 · ' : '') + '줄을 누르면 그날 기록 · 예상 1RM이 가장 높은 기록은 강조</p></div>';
+    }).join('') + '<p class="week-hint">' + note + '줄을 누르면 그날 기록 · 예상 1RM이 가장 높은 기록은 강조</p></div>';
 }
 function fmtShortDate(ms) {
   var d = new Date(ms);
@@ -3946,7 +3967,7 @@ $('view').addEventListener('click', function (e) {
       var mm = b.getAttribute('data-m'), mr = weekMuscleSets(weekCursor || weekStart(Date.now()))[mm];
       if (!mr) { toast(mm + ': 이 주에는 세트가 없어요'); break; }
       actionSheet(mm + ' · ' + mr.n + '세트', Object.keys(mr.ex).sort(function (x, y) { return mr.ex[y] - mr.ex[x]; }).map(function (k) {
-        return { label: k + ' — ' + mr.ex[k] + '세트', icon: 'dumbbell' };
+        return { label: k + ' — ' + mr.ex[k] + '세트', icon: 'dumbbell', onClick: function () { openExerciseDetail(mr.ids[k]); } };
       }));
       break;
     case 'tg-dec': case 'tg-inc':
@@ -4005,7 +4026,7 @@ $('view').addEventListener('click', function (e) {
     case 'import': $('import-file').click(); break;
     case 'versions': openVersions(); break;
     case 'wipe':
-      confirmSheet('운동 기록, 종목, 루틴을 모두 지울까요? 되돌릴 수 없습니다.' + (store.mode === 'github' ? ' (GitHub의 데이터도 비워집니다)' : ''), '모두 지우기', function () {
+      confirmSheet('운동 기록, 종목, 루틴을 모두 지울까요?' + (store.mode === 'github' ? ' GitHub의 기록도 비워져요. 필요하면 \u2018예전 버전에서 되돌리기\u2019로 되살릴 수 있어요.' : ' 되돌릴 수 없어요. 먼저 백업 파일을 저장해 두세요.'), '모두 지우기', function () {
         var keep = data.settings;
         data = emptyData(); data.settings = keep;
         save(); refreshTab(); toast('모든 데이터를 지웠습니다');
