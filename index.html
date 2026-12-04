@@ -300,6 +300,8 @@ svg { flex-shrink: 0; }
 .cal-day.today { font-weight: 800; color: var(--accent); }
 .cal-day.has { background: var(--accent-fill); color: var(--on-accent); font-weight: 700; }
 .cal-day.sel { box-shadow: 0 0 0 2px var(--text); }
+.cal-day.out { color: var(--muted); opacity: .55; }
+.cal-day.out.has { background: var(--accent-soft); color: var(--accent); opacity: 1; }
 .cal-clear { display: flex; margin: 8px auto 0; }
 .card.workout .card-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wk-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
@@ -542,7 +544,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 25;
+var APP_VERSION = 26;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -3382,10 +3384,12 @@ function calendarHtml() {
   var h = '<div class="card cal"><div class="cal-head"><button class="icon-btn" data-a="cal-prev" aria-label="이전 달">' + icon('back', 18) + '</button>' +
     '<b>' + y + '년 ' + (m + 1) + '월</b><button class="icon-btn" data-a="cal-next" aria-label="다음 달">' + icon('right', 18) + '</button></div><div class="cal-grid">' +
     '월화수목금토일'.split('').map(function (d) { return '<span class="cal-dow">' + d + '</span>'; }).join('');
-  for (var i = 0; i < first; i++) h += '<span></span>';
-  for (var d = 1; d <= days; d++) {
-    var key = y + '-' + pad2(m + 1) + '-' + pad2(d);
-    h += '<button class="cal-day' + (has[key] ? ' has' : '') + (key === today ? ' today' : '') + (key === histDay ? ' sel' : '') + '" data-a="cal-day" data-d="' + key + '">' + d + '</button>';
+  // 첫 주·마지막 주의 빈칸은 앞뒤 달 날짜로 채운다 — 달이 바뀌는 주(예: 30일 월, 1일 화)도 한눈에 보고 바로 누를 수 있게 (흐리게 표시)
+  var cells = Math.ceil((first + days) / 7) * 7;
+  for (var i = 0; i < cells; i++) {
+    var dt = new Date(y, m, 1 - first + i), key = fmtDate(dt), out = dt.getMonth() !== m;
+    h += '<button class="cal-day' + (out ? ' out' : '') + (has[key] ? ' has' : '') + (key === today ? ' today' : '') + (key === histDay ? ' sel' : '') + '" data-a="cal-day" data-d="' + key + '"' +
+      (out ? ' aria-label="' + (dt.getMonth() + 1) + '월 ' + dt.getDate() + '일"' : '') + '>' + dt.getDate() + '</button>';
   }
   h += '</div>' + (histDay ? '<button class="btn btn-ghost btn-sm cal-clear" data-a="cal-clear">전체 기록 보기</button>' : '') + '</div>';
   return h;
