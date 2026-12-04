@@ -240,6 +240,20 @@ let BASE = '';
         assert(v.text.includes('운동일지 ver.' + v.v + ' · ' + v.d), '설정 탭에 "운동일지 ver.' + v.v + ' · ' + v.d + '"가 없음');
         eq(await p.locator('[data-a="versions"]').count(), 0, 'GitHub 연결 없이 "예전 버전" 링크');
       });
+      await check('설정 > 앱 사용 도움말: 열리고 펼치기·닫기', async () => {
+        await tab(p, 'settings');
+        await p.click('[data-a="help"]'); await p.waitForTimeout(300);
+        const secs = p.locator('.page.in details.help-sec');
+        assert(await secs.count() >= 8, '도움말 항목 수: ' + await secs.count());
+        eq(await p.locator('.page.in details.help-sec[open]').count(), 1, '처음엔 첫 항목만 펼침');
+        await secs.nth(2).locator('summary').click(); await p.waitForTimeout(100);
+        assert((await secs.nth(2).innerText()).includes('8~12회'), '다음 목표 설명이 없음');
+        assert(!(await p.locator('.page.in').innerText()).includes('**'), '굵게 표시(**)가 그대로 보임');
+        assert(await noOverflow(p), '도움말이 가로로 넘침');
+        await shot(p, 'help');
+        await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+        eq(await p.locator('.page.in').count(), 0, '도움말이 닫히지 않음');
+      });
       await check('상세 화면(루틴·운동 기록·종목·캘린더 날짜)이 열리고 닫힘', async () => {
         await tab(p, 'workout');
         await p.locator('[data-a="open-routine"]').first().click(); await p.waitForTimeout(300);

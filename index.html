@@ -214,6 +214,14 @@ svg { flex-shrink: 0; }
 .rep-row:not(.head):active { background: var(--card-2); }
 .rep-row span:last-child { text-align: right; white-space: nowrap; }
 .rep-top { color: var(--accent); font-weight: 700; }
+.help-sec { padding: 0; }
+.help-sec summary { display: flex; align-items: center; gap: 8px; padding: 14px 16px; cursor: pointer; list-style: none; }
+.help-sec summary::-webkit-details-marker { display: none; }
+.help-sec summary svg { color: var(--muted); flex-shrink: 0; transition: transform .15s; }
+.help-sec[open] summary svg { transform: rotate(180deg); }
+.help-sec ul { margin: 0; padding: 0 16px 14px 32px; font-size: 14px; line-height: 1.6; }
+.help-sec li { margin-top: 6px; word-break: keep-all; }
+.help-sec li b { color: var(--text); }
 .quiet-link { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; margin-top: 10px; padding: 8px; font-size: 13px; color: var(--muted); }
 .ver-diff { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.7; }
 .rep-row.old b { color: var(--muted); }
@@ -534,7 +542,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 24;
+var APP_VERSION = 25;
 var APP_BUILD_DATE = '2026-12-04';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -3539,6 +3547,75 @@ function renderExList() {
 //  · 전부 되돌리기: 운동·루틴·종목을 그 버전 그대로 (설정·진행 중인 운동은 지금 그대로)
 // 어느 쪽이든 save()의 stampChanges가 바뀐 항목에 수정 시각, 사라진 항목에 삭제 기록을 남겨서
 // 다른 기기와 합칠 때도 되돌린 내용이 이긴다. 되돌린 것도 새 커밋이 되므로 다시 되돌릴 수 있다.
+// ---------- 도움말 ----------
+// [제목, 한 줄 요약, [항목...]] — 항목의 **굵게** 는 <b>로
+var HELP = [
+  ['처음 시작하기', '종목 → 루틴 → 시작, 세 단계면 돼요', [
+    '**종목 탭**에서 하는 운동을 만들어요. 종류(무게×횟수·맨몸 횟수·시간·거리)와 ‘한쪽씩’(덤벨처럼 양쪽 따로 하는 종목)을 골라 두면 볼륨이 맞게 계산돼요.',
+    '**운동 탭 > 새 루틴**으로 요일·분할별 루틴을 만들어요. 종목 순서, 세트 수, 휴식 시간까지 루틴에 저장돼요.',
+    '루틴 카드의 **시작**을 누르면 운동이 시작돼요. 루틴 없이 하고 싶으면 **빈 운동 시작**을 쓰고, 끝난 뒤 기록 화면의 메뉴에서 **루틴으로 저장**할 수 있어요.'
+  ]],
+  ['운동 중 빠르게 기록하기', '대부분은 체크만 누르면 끝나요', [
+    '루틴을 시작하면 **같은 헬스장의 지난 기록**으로 무게·횟수가 자동으로 채워져요. 그대로 했다면 ✓만 누르세요. (설정 > 운동에서 끄면 루틴에 저장된 값으로 채워요)',
+    '빈 칸에 흐리게 보이는 숫자가 지난 기록이에요. 빈 칸 그대로 ✓를 눌러도 그 값으로 저장돼요. **‘이전’ 칸을 누르면** 그 값을 입력칸에 바로 넣어요.',
+    '✓를 누르면 **휴식 타이머**가 자동으로 돌아가요. 종목 아래 ‘휴식’을 눌러 종목마다 다른 휴식 시간을 정할 수 있어요.',
+    '**세트 번호를 누르면** 워밍업(W)·드롭(D)·실패(F)로 바꾸거나 세트 메모(그립 바꿈, 보조 받음 등)를 남길 수 있어요. 워밍업과 드롭은 성장 비교와 다음 목표 계산에서 빠져요.',
+    '세트 줄을 **왼쪽으로 밀면** 삭제돼요(토스트에서 되돌리기 가능).',
+    '종목 이름 옆 **⋯ 메뉴**: 빈 칸 채우기, 워밍업 세트 자동 추가, 종목 교체, 아래 종목과 **슈퍼세트**로 묶기, 순서 바꾸기.',
+    '왼쪽 위 **∨**로 운동 화면을 내려 두고 다른 탭을 볼 수 있어요. 아래 이어하기 바를 누르면 돌아와요. 앱을 닫았다 열어도 진행 중인 운동은 남아 있어요.'
+  ]],
+  ['점진적 과부하 — 다음 목표 활용', '메모에 목표 범위를 적는 게 핵심이에요', [
+    '종목 메모(루틴 편집이나 운동 중 종목 이름 아래 칸)에 **8~12회**처럼 목표 범위를 적으면, 지난 기록을 보고 **다음 목표 줄**이 생겨요.',
+    '규칙은 ‘이중 진행’이에요. 모든 세트가 상한(12회)을 채우면 **무게 올리기**, 아니면 같은 무게로 **횟수 늘리기**, 하한에 못 미치면 **무게 유지**를 제안해요.',
+    '목표 줄을 누르면 아직 안 한 본세트에 목표 무게·횟수를 **한 번에 채우거나**, 목표 범위를 바꿀 수 있어요.',
+    '운동 중 상한을 채운 세트는 횟수 칸에 **초록 밑줄**이 생기고, 모든 세트를 채우면 ‘다음엔 ○kg × 8회’를 바로 알려줘요.',
+    '종목 머리에 **▲ 성장**이 뜨면 지난번보다 늘어난 거예요. 몇 번 연속 그대로면 **과부하 타이밍** 표시가 떠요. 이때가 무게·횟수·세트를 바꿀 때예요.',
+    '🏆는 그 종목의 **개인 기록**이에요.'
+  ]],
+  ['기록 탭 — 돌아보기', '달력, 주간 요약, 통계', [
+    '달력에서 **날짜를 누르면** 그날 기록만 보여요. 지난 운동을 깜빡했다면 **지난 운동 기록 추가**로 나중에 넣을 수 있어요.',
+    '기록을 누르면 상세 화면이 열려요. 메뉴에서 **수정**, **이 구성으로 다시 운동하기**, **루틴으로 저장**을 할 수 있어요.',
+    '**통계**에서는 주간 운동 수·볼륨과 **부위별 세트**를 봐요. 설정에서 부위별 주간 목표 세트를 정하면 달성·부족이 표시되고, 부위를 누르면 그 주에 한 종목이, 종목을 누르면 종목 상세가 열려요.'
+  ]],
+  ['종목 상세 — 성장 확인', '종목 이름을 누르면 어디서든 열려요', [
+    '**그래프**는 최근 3회 최고값을 이은 추세선이에요. 예상 1RM·최고 무게·볼륨을 바꿔 볼 수 있고, 점을 누르면 그날 값이 나와요.',
+    '**횟수별 최고 기록**에서 5회·8회·12회 등 횟수마다 가장 무거웠던 기록을 봐요. 다음에 도전할 무게를 정할 때 좋아요.',
+    '헬스장을 옮긴 적이 있으면 위쪽에서 **지금 헬스장 / 전체**를 골라 숫자를 비교해요.',
+    '종목 탭은 **부위별 / 최근 사용순** 정렬이 있고, 예전 헬스장에서만 한 종목과 안 쓴 종목은 아래에 접혀 있어요. 같은 종목이 두 개로 나뉘었다면 종목 메뉴의 **다른 종목으로 합치기**를 쓰세요.'
+  ]],
+  ['루틴 정리', '자주 쓰는 것만 위에', [
+    '루틴 카드의 **☆**로 즐겨찾기하면 맨 위에 와요.',
+    '안 쓰는 루틴은 메뉴에서 **보관하기**를 누르세요. 기록은 그대로 두고 목록에서만 숨겨요. 맨 아래 보관함에서 다시 꺼낼 수 있어요.',
+    '비슷한 루틴은 **복제**한 뒤 고치면 빨라요.'
+  ]],
+  ['헬스장을 옮겼다면', '이동일 하나만 넣어 주세요', [
+    '설정 > **헬스장 이동일**에 날짜를 넣으면 기구 차이로 무게가 달라져도 비교가 섞이지 않아요.',
+    '자동 채움, 성장 표시, 다음 목표, 횟수별 기록이 모두 **이동 뒤 기록끼리** 비교하고, 그래프에는 세로선이 생겨요.'
+  ]],
+  ['기록 지키기', '한 번 설정해 두면 안심이에요', [
+    '**GitHub 동기화**를 연결하면 기록이 내 저장소에 저장되고 여러 기기에서 같이 쓸 수 있어요. 인터넷이 끊겨도 이 기기에 보관했다가 다음에 합쳐서 올려요.',
+    'GitHub에 연결돼 있으면 데이터 카드의 **예전 버전에서 되돌리기**로 실수로 지운 운동을 되살리거나 그때 상태로 돌아갈 수 있어요.',
+    '가끔 **백업 파일 저장**도 해 두세요. 기기를 바꾸거나 문제가 생겼을 때 **백업 불러오기**로 합치거나 바꿀 수 있어요.',
+    '브라우저의 **홈 화면에 추가**로 앱처럼 쓰면 더 빠르고, 휴식 끝 **폰 알림**도 더 잘 와요.'
+  ]],
+  ['이렇게 쓰면 좋아요', '하루 흐름 예시', [
+    '운동 전: 루틴을 시작하고 각 종목의 **다음 목표 줄**을 훑어봐요. 무게를 올릴 종목은 목표 줄을 눌러 한 번에 채워요.',
+    '운동 중: 하고 나서 ✓, 다르게 했으면 숫자만 고치고 ✓. 컨디션 메모는 세트 메모나 운동 메모에 남겨요.',
+    '운동 후: 기록 탭 통계에서 이번 주 **부위별 세트**가 목표에 맞는지 확인해요. 모자란 부위는 다음 운동에 세트를 더해요.',
+    '한 달에 한 번: 주요 종목 상세에서 **그래프 추세**와 **과부하 타이밍** 표시를 확인하고, 정체된 종목은 목표 범위나 종목 구성을 바꿔요.'
+  ]]
+];
+function openHelp() {
+  pushPage(function (el) {
+    var md = function (t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'); };
+    el.innerHTML = pageHeader({ title: '앱 사용 도움말' }) + '<div class="page-body">' +
+      '<p class="hint left">기능을 어떻게 쓰면 좋은지 모아 두었어요. 제목을 누르면 펼쳐져요.</p>' +
+      HELP.map(function (sec, i) {
+        return '<details class="card help-sec"' + (i === 0 ? ' open' : '') + '><summary><span class="list-main"><b>' + esc(sec[0]) + '</b><small>' + esc(sec[1]) + '</small></span>' + icon('down', 16) + '</summary>' +
+          '<ul>' + sec[2].map(function (t) { return '<li>' + md(t) + '</li>'; }).join('') + '</ul></details>';
+      }).join('') + '</div>';
+  });
+}
 function openVersions() {
   var st = { list: [], page: 0, more: true, loading: false, err: '' };
   function load() {
@@ -3844,6 +3921,7 @@ function settingsTabHtml() {
     (store.mode === 'github' ? '<button class="quiet-link" data-a="versions">' + icon('history', 15) + '예전 버전에서 되돌리기' + icon('right', 14) + '</button>' : '') +
     '<button class="btn btn-text-danger btn-block" data-a="wipe">모든 데이터 지우기</button></div>' +
     '<input type="file" id="import-file" accept="application/json,.json" hidden>';
+  h += '<button class="quiet-link" data-a="help">' + icon('note', 15) + '앱 사용 도움말' + icon('right', 14) + '</button>';
   h += '<p class="version">운동일지 ver.' + APP_VERSION + ' · ' + APP_BUILD_DATE + '</p>';
   return h;
 }
@@ -4069,6 +4147,7 @@ $('view').addEventListener('click', function (e) {
     case 'export': exportData(); break;
     case 'import': $('import-file').click(); break;
     case 'versions': openVersions(); break;
+    case 'help': openHelp(); break;
     case 'wipe':
       confirmSheet('운동 기록, 종목, 루틴을 모두 지울까요?' + (store.mode === 'github' ? ' GitHub의 기록도 비워져요. 필요하면 \u2018예전 버전에서 되돌리기\u2019로 되살릴 수 있어요.' : ' 되돌릴 수 없어요. 먼저 백업 파일을 저장해 두세요.'), '모두 지우기', function () {
         var keep = data.settings;
