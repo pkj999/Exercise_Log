@@ -116,7 +116,8 @@ function makeFixture(now) {
   // 헬스장 이동(28일 전) 이전: 예전 기구로 다른 무게
   for (let i = 0; i < 8; i++) {
     const d = 84 - i * 7;
-    wk(d, 'rA', [B('e1', [S(40, 10, 'w'), S(50 + i, 10), S(50 + i, 9), S(50 + i, 8)]), B('e4', [S(6, 15), S(6, 14)]), B('e5', [{ t: 'n', r: 5 + (i % 3) }, { t: 'n', r: 5 }]),
+    // 첫 기록에만 예전 헬스장 기구로 70kg × 5 — '횟수별 최고 기록'의 헬스장 구분 확인용 (지금 헬스장엔 5회 기록 없음)
+    wk(d, 'rA', [B('e1', [S(40, 10, 'w'), S(50 + i, 10), S(50 + i, 9), S(50 + i, 8)].concat(i === 0 ? [S(70, 5, 'f')] : [])), B('e4', [S(6, 15), S(6, 14)]), B('e5', [{ t: 'n', r: 5 + (i % 3) }, { t: 'n', r: 5 }]),
       B('e2', [S(45, 10), S(45, 10)], { ss: 's1' }), B('e6', [S(18, 10), S(18, 10)], { ss: 's1' })]);
     wk(d - 3, 'rB', [B('e3', [S(60, 8, 'w'), S(90 + i, 8), S(90 + i, 8)]), B('e7', [{ t: 'n', s: 45 + i * 5 }]), B('e8', [{ t: 'n', d: 3, s: 1300 - i * 10 }]), B('e9', [S(50, 10), S(50, 10)])]);
   }
@@ -370,6 +371,24 @@ let BASE = '';
       await p.fill('#ex-q', '로우'); await p.waitForTimeout(200);
       eq((await names()).sort(), ['바벨로우', '원암 덤벨로우'], '검색 결과');
       await p.fill('#ex-q', ''); await p.waitForTimeout(200);
+    });
+    await check('횟수별 최고 기록: 기본은 지금 헬스장, [전체]에서 예전 기록에 \'옛\' 표시', async () => {
+      const rows = () => p.evaluate(() => Array.from(document.querySelectorAll('.page.in .rep-row:not(.head)')).map((x) => x.innerText.replace(/\s+/g, ' ').trim()));
+      await p.evaluate(() => openExerciseDetail('e1')); await p.waitForTimeout(300);
+      eq(await p.locator('.page.in [data-x="rep-gym"].on').getAttribute('data-v'), 'cur', '기본 선택');
+      let r = await rows();
+      assert(!r.some((x) => x.startsWith('5회')), '지금 헬스장 모드에 예전 5회 기록이 보임: ' + r.join(' / '));
+      assert(r.some((x) => x.startsWith('12회 60kg')), '지금 헬스장 12회 60kg 기록이 없음: ' + r.join(' / '));
+      await p.click('.page.in [data-x="rep-gym"][data-v="all"]'); await p.waitForTimeout(200);
+      r = await rows();
+      assert(r.some((x) => x.startsWith('5회 70kg') && x.includes('옛')), '전체 모드에 예전 5회 70kg(옛)이 없음: ' + r.join(' / '));
+      assert(!r.some((x) => x.startsWith('12회') && x.includes('옛')), '지금 헬스장 기록에 옛 표시가 붙음');
+      await shot(p, 'rep-records');
+      await p.evaluate(() => closePage()); await p.waitForTimeout(300);
+      await p.evaluate(() => openExerciseDetail('e9')); await p.waitForTimeout(300);
+      eq(await p.locator('.page.in [data-x="rep-gym"]').count(), 0, '예전 기록만 있는 종목에 선택 버튼');
+      assert((await p.locator('.page.in .rep-card').innerText()).includes('지금 헬스장 기록이 아직 없어'), '예전 기록만 있다는 안내가 없음');
+      await p.evaluate(() => closePage()); await p.waitForTimeout(300);
     });
     await ctx.close();
   }
