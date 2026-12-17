@@ -349,6 +349,46 @@ let BASE = '';
     });
     await ctx.close();
   }
+  if (FIX) {
+    const { ctx, p } = await newPage(browser, fixture, { label: '두 창' });
+    page = p;
+    const p2 = await ctx.newPage();
+    p2.on('pageerror', (e) => pageErrors.push('두 창(2) ' + e.message));
+    const blk = (P) => P.locator('.page.in section.block').nth(0);
+    const w1 = (P) => P.evaluate(() => JSON.parse(localStorage.getItem('exercise-log-active')).exercises[0].sets[1].w);
+    await check('앱이 두 창으로 열려 있어도, 오래된 창에서 세트 메모·체크를 해도 고친 무게가 되돌아가지 않음', async () => {
+      await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(400);
+      await blk(p).locator('[data-e="check"]').nth(1).click(); await p.waitForTimeout(200);
+      await p2.goto(BASE); await p2.waitForTimeout(500);
+      await p2.locator('#minibar, [data-a="resume"]').first().click(); await p2.waitForTimeout(400);
+      await blk(p2).locator('.set-row[data-s="1"] [data-k="w"]').fill('65'); await p2.waitForTimeout(200);
+      await p.bringToFront(); await p.waitForTimeout(100);
+      eq(await blk(p).locator('.set-row[data-s="1"] [data-k="w"]').inputValue(), '65', '첫 창 화면에 반영');
+      await blk(p).locator('.set-row[data-s="1"] [data-e="set-type"]').click(); await p.waitForTimeout(200);
+      await p.locator('#sheet-box .sheet-item', { hasText: '세트 메모' }).click(); await p.waitForTimeout(250);
+      await p.fill('#sm-text', '그립 넓게'); await p.click('#sheet-box [data-c="1"]'); await p.waitForTimeout(250);
+      eq(await blk(p).locator('.set-row[data-s="1"] [data-k="w"]').inputValue(), '65', '메모 뒤 화면 무게');
+      eq(await w1(p), 65, '메모 뒤 저장된 무게');
+      await blk(p).locator('[data-e="check"]').nth(2).click(); await p.waitForTimeout(200);
+      eq(await w1(p), 65, '다른 세트 체크 뒤 저장된 무게');
+      await p2.bringToFront(); await p2.waitForTimeout(100);
+      eq(await p2.evaluate(() => active.exercises[0].sets[1].m), '그립 넓게', '두 번째 창에 메모 반영');
+    });
+    await check('한 창에서 운동을 마치면 다른 창의 운동 화면이 닫히고 기록도 합쳐짐', async () => {
+      const before = await p.evaluate(() => data.workouts.length);
+      await p2.locator('.page.in [data-e="finish"]').click(); await p2.waitForTimeout(300);
+      await p2.locator('#sheet-box [data-c="1"]').click(); await p2.waitForTimeout(500);
+      await p.bringToFront(); await p.waitForTimeout(500);
+      eq(await p.evaluate(() => !!active), false, '첫 창에 진행 중 운동이 남음');
+      eq(await p.locator('.page.in').count(), 0, '첫 창 운동 화면이 안 닫힘');
+      eq(await p.evaluate(() => data.workouts.length), before + 1, '첫 창 기록 수');
+      await p.evaluate(() => { data.settings.rest = 100; save(); }); await p.waitForTimeout(200);
+      const saved = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
+      eq(saved.workouts.length, before + 1, '첫 창에서 저장해도 마친 운동이 남음');
+      eq(await p.evaluate(() => localStorage.getItem('exercise-log-active')), null, '진행 중 운동이 되살아남');
+    });
+    await ctx.close();
+  }
 
   // ===== 루틴·제안 =====
   if (FIX) {
@@ -468,7 +508,10 @@ let BASE = '';
     await check('부위별 세트 시트에서 종목을 누르면 종목 상세', async () => {
       await tab(p, 'history');
       await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(150);
-      const btn = p.locator('[data-a="ms-row"]').filter({ hasText: '가슴' }).first();
+      // 요일에 따라 이번 주 세트가 0인 부위가 있으므로, 세트가 있는 첫 부위를 고른다
+      const mi = await p.evaluate(() => Array.from(document.querySelectorAll('[data-a="ms-row"]')).findIndex((b) => !/ 0세트/.test(b.getAttribute('aria-label'))));
+      assert(mi >= 0, '이번 주 세트가 있는 부위가 없음');
+      const btn = p.locator('[data-a="ms-row"]').nth(mi);
       await btn.click(); await p.waitForTimeout(250);
       const item = p.locator('#sheet-box .sheet-item').first();
       const name = (await item.innerText()).split(' — ')[0].trim();
@@ -518,6 +561,25 @@ let BASE = '';
     console.log('\n[데이터]');
     const { ctx, p } = await newPage(browser, fixture, { label: '데이터' });
     page = p;
+    await check('통계 요약 카드가 주간 막대에서 고른 주를 따름', async () => {
+      await tab(p, 'history');
+      await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(150);
+      const card = () => p.locator('#view .stat-grid').first().innerText().then((t) => t.replace(/\s+/g, ' '));
+      const expect = (back) => p.evaluate((back) => {
+        const ws = weekStart(Date.now()) - back * 7 * 86400000, we = ws + 7 * 86400000;
+        return data.workouts.filter((w) => w.start >= ws && w.start < we).length;
+      }, back);
+      const now = await card();
+      assert(now.includes('이번 주 운동 ' + await expect(0) + '회'), '이번 주: ' + now);
+      for (const back of [1, 2]) {
+        await p.click('[data-a="wk-prev"]'); await p.waitForTimeout(150);
+        const t = await card();
+        assert(t.includes('그 주 운동 ' + await expect(back) + '회'), back + '주 전 요약이 안 바뀜: ' + t);
+      }
+      await p.click('[data-a="wk-now"]'); await p.waitForTimeout(150);
+      assert((await card()).includes('이번 주 운동'), '이번 주로 돌아오지 않음');
+      await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
+    });
     await check('기록 달력: 첫 주·마지막 주를 앞뒤 달 날짜로 채우고, 눌러서 그날 기록 보기', async () => {
       await tab(p, 'history');
       const r = await p.evaluate(() => {

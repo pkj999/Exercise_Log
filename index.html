@@ -544,8 +544,8 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 26;
-var APP_BUILD_DATE = '2026-12-04';
+var APP_VERSION = 27;
+var APP_BUILD_DATE = '2026-12-17';
 
 var STORAGE_KEY = 'exercise-log-v1';
 var ACTIVE_KEY = 'exercise-log-active';
@@ -1721,10 +1721,46 @@ function loadActive() {
 }
 function saveActive() {
   try {
+    if (active) active.saved = Math.max(Date.now(), (active.saved || 0) + 1);   // 저장 시각 — 창이 둘일 때 어느 쪽이 최신인지 가린다
     if (active) localStorage.setItem(ACTIVE_KEY, JSON.stringify(active));
     else localStorage.removeItem(ACTIVE_KEY);
   } catch (e) {}
 }
+// 같은 기기에서 앱이 두 개 열려 있을 때(휴식 알림·홈 화면·브라우저로 다시 연 경우 등), 한쪽에서 고친 무게·횟수를
+// 오래된 쪽이 메모·체크 한 번에 예전 값으로 덮어쓰던 문제가 있었다. 저장본이 더 새로우면 그걸 따른다.
+// 진행 중 운동 객체는 편집 화면이 그대로 붙잡고 있으므로, 바꿔치기하지 않고 내용만 갈아 끼운다.
+function adoptStoredActive() {
+  var st = null;
+  try { var raw = localStorage.getItem(ACTIVE_KEY); st = raw ? JSON.parse(raw) : null; } catch (e) { return; }
+  if (st && !Array.isArray(st.exercises)) st = null;
+  if (!st && !active) return;
+  if (st && active && st.id === active.id && (st.saved || 0) <= (active.saved || 0)) return;
+  if (sheetOpen) hideSheet();
+  if (!st) {
+    // 다른 창에서 운동을 끝냈거나 취소함 — 이 창의 운동 화면을 닫는다 (다시 저장해서 되살리지 않게)
+    active = null;
+    var li = -1;
+    pages.forEach(function (p, i) { if (p.isLive && li < 0) li = i; });
+    if (li >= 0) { pages[li].render(); closePage(pages.length - li); toast('다른 창에서 운동을 마쳤어요'); }
+  } else if (active) {
+    Object.keys(active).forEach(function (k) { delete active[k]; });
+    Object.keys(st).forEach(function (k) { active[k] = st[k]; });
+    pages.forEach(function (p) { if (p.isLive) p.render(); });
+  } else active = st;
+  tickTimers(); refreshChrome();
+}
+// 기록 본문도 다른 창이 저장한 내용을 합쳐 둔다 — 오래된 창이 저장하면서 다른 창에서 끝낸 운동을 지우지 않게
+function adoptStoredData(str) {
+  try {
+    var inc = normalize(JSON.parse(str));
+    syncHooks.applied(JSON.stringify(mergeSync(data, inc)));
+  } catch (e) {}
+}
+window.addEventListener('storage', function (e) {
+  if (e.key === ACTIVE_KEY || e.key === null) adoptStoredActive();
+  if ((e.key === STORAGE_KEY || e.key === 'el-github-cache') && e.newValue) adoptStoredData(e.newValue);
+});
+window.addEventListener('pageshow', function () { adoptStoredActive(); });
 function defaultWorkoutName(ms) {
   var h = new Date(ms || Date.now()).getHours();
   return (h < 5 ? '새벽' : h < 11 ? '아침' : h < 14 ? '점심' : h < 18 ? '오후' : '저녁') + ' 운동';
@@ -3204,11 +3240,15 @@ function historyTabHtml() {
     '<button role="tab" aria-selected="' + (histView === 'list') + '" class="' + (histView === 'list' ? 'on' : '') + '" data-a="hist-view" data-v="list">기록</button>' +
     '<button role="tab" aria-selected="' + (histView === 'stats') + '" class="' + (histView === 'stats' ? 'on' : '') + '" data-a="hist-view" data-v="stats">통계</button></div>';
   if (histView === 'stats') {
-    var sk = weekStreak();
+    // 요약 카드는 아래 주간 막대에서 보고 있는 주(weekCursor)를 따른다 — 지난주로 옮기면 그 주 숫자로
+    var sk = weekStreak(), sws = weekCursor || ws, swEnd = new Date(sws); swEnd.setDate(swEnd.getDate() + 7);
+    var sw = data.workouts.filter(function (w) { return w.start >= sws && w.start < swEnd.getTime(); });
+    var swVol = sw.reduce(function (a, w) { return a + workoutVolume(w); }, 0), swDur = sw.reduce(function (a, w) { return a + workoutDuration(w); }, 0);
+    var wl = weekCursor ? '그 주' : '이번 주';
     h += '<div class="stat-grid two">' +
-      '<div class="stat"><small>이번 주 운동</small><b>' + thisWeek.length + '회</b></div>' +
-      '<div class="stat"><small>이번 주 볼륨</small><b>' + fmtVolBig(weekVol) + '</b></div>' +
-      '<div class="stat"><small>이번 주 시간</small><b>' + (weekDur > 0 ? fmtDur(weekDur) : '—') + '</b></div>' +
+      '<div class="stat"><small>' + wl + ' 운동</small><b>' + sw.length + '회</b></div>' +
+      '<div class="stat"><small>' + wl + ' 볼륨</small><b>' + fmtVolBig(swVol) + '</b></div>' +
+      '<div class="stat"><small>' + wl + ' 시간</small><b>' + (swDur > 0 ? fmtDur(swDur) : '—') + '</b></div>' +
       '<div class="stat"><small>연속</small><b>' + sk.cur + '주</b><small>· 최장 ' + sk.best + '주</small></div></div>';
     h += dayChartHtml();
     h += muscleSetsHtml();
@@ -4172,7 +4212,7 @@ $('minibar').addEventListener('click', function () { if (active) openEditor('liv
   document.addEventListener(ev, unlockAudio, { passive: true, once: true });
 });
 setInterval(tickTimers, 500);
-document.addEventListener('visibilitychange', function () { if (!document.hidden) { tickTimers(); syncNow(false); } else scheduleRestNotify(); });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { adoptStoredActive(); tickTimers(); syncNow(false); } else scheduleRestNotify(); });
 // 인터넷이 다시 연결되면 못 올린 변경을 올리고 최신 내용을 합친다
 window.addEventListener('online', function () { lastPull = 0; syncNow(false); });
 $('sync-chip').addEventListener('click', function () { syncNow(true); });
