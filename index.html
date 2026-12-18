@@ -544,7 +544,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 30;
+var APP_VERSION = 31;
 var APP_BUILD_DATE = '2026-12-18';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -2474,12 +2474,15 @@ function nat(plugin, method, opts) {
   if (!isNative()) return Promise.resolve(null);
   try { return Promise.resolve(Capacitor.nativePromise(plugin, method, opts || {})).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); }
 }
-var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false;
+var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false, natV2 = false;
 function natInit() {
   if (!isNative() || natReady) return;
   natReady = true;
   nat('LocalNotifications', 'createChannel', { id: 'rest', name: '휴식 끝 알림', description: '휴식 타이머가 끝나면 알려줘요', importance: 5, visibility: 1, vibration: true });
-  natCheckExact().then(natEnsurePerm);
+  // 새 앱(RestTimer v2)은 알람 시계 방식 + 알림 버튼을 직접 처리 — 예전 설치본이면 LocalNotifications로 예약
+  nat('RestTimer', 'state').then(function (r) { natV2 = !!(r && r.v >= 2); natApplyAction(r); })
+    .then(natCheckExact).then(natEnsurePerm);
+  try { Capacitor.addListener('RestTimer', 'action', natApplyAction); } catch (e) {}
   // 폰 뒤로가기: 앱이 직접 받아서 메뉴 → 화면 → 운동 탭 순으로 닫고, 맨 처음 화면에서는 두 번 눌러야 나간다
   try { Capacitor.addListener('App', 'backButton', natBack); } catch (e) {}
 }
@@ -2491,7 +2494,7 @@ function natEnsurePerm() {
     return nat('LocalNotifications', 'requestPermissions');
   }).then(function (r) {
     if (!r || r.display !== 'granted') { toast('휴식 끝 알림이 꺼져 있어요. 폰 설정 → 앱 → 운동일지 → 알림에서 허용해 주세요.', 5000); return; }
-    if (!natExact) toast('알람이 제시각에 울리게 하려면 \u2018알람 및 리마인더\u2019를 허용해 주세요', 6000,
+    if (!natExact && !natV2) toast('알람이 제시각에 울리게 하려면 \u2018알람 및 리마인더\u2019를 허용해 주세요', 6000,
       { label: '허용', fn: function () { nat('LocalNotifications', 'changeExactNotificationSetting').then(natCheckExact).then(scheduleRestNotify); } });
     scheduleRestNotify();
   });
@@ -2513,6 +2516,7 @@ function natCheckExact() {
 function natScheduleRest() {
   nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
   natRestTimer();
+  if (natV2) return !!(active && active.restEnd > Date.now() && data.settings.restNotify);
   if (!active || !active.restEnd || !data.settings.restNotify || active.restEnd <= Date.now()) return false;
   var end = active.restEnd;
   nat('LocalNotifications', 'schedule', { notifications: [{
@@ -2532,8 +2536,23 @@ function natRestTimer() {
   if (!isNative()) return;
   if (active && active.restEnd > Date.now()) {
     var b = active.exercises && active.exercises.filter(function (x) { return x.sets.some(function (st) { return !st.done; }); })[0];
-    nat('RestTimer', 'start', { end: active.restEnd, title: '휴식 중', body: active.name + (b ? ' · 다음: ' + exName(b.exId) : '') });
+    nat('RestTimer', 'start', { end: active.restEnd, title: '휴식 중', body: active.name + (b ? ' · 다음: ' + exName(b.exId) : ''),
+      endBody: '다음 세트를 시작하세요 · ' + active.name, alarm: !!data.settings.restNotify });
   } else nat('RestTimer', 'stop');
+}
+// 알림의 [+30초] [건너뛰기]로 바꾼 휴식 시간을 앱 화면에 맞춘다 (앱이 떠 있으면 바로, 아니면 돌아왔을 때)
+function natApplyAction(r) {
+  if (!r || !r.actAt) return;
+  nat('RestTimer', 'state', { consume: true });
+  if (!active || !active.restEnd) return;
+  if (r.actEnd > Date.now()) {
+    active.restTotal = Math.max(1, active.restTotal + Math.round((r.actEnd - active.restEnd) / 1000));
+    active.restEnd = r.actEnd;
+    restSwScheduled = !!data.settings.restNotify;
+  } else {
+    active.restEnd = 0; restSwScheduled = false;
+  }
+  saveActive(); tickTimers();
 }
 // 운동 중에는 화면이 꺼지지 않게 (설정에서 끌 수 있음)
 function natSyncAwake() {
@@ -2583,7 +2602,7 @@ async function toggleRestNotify() {
     if (!pr || pr.display !== 'granted') { toast('알림이 허용되지 않았어요. 폰 설정 → 앱 → 운동일지 → 알림에서 허용해 주세요.', 4500); return; }
     data.settings.restNotify = true; save(); refreshTab();
     await natCheckExact();
-    if (natExact) toast('휴식이 끝나면 폰 알림으로 알려드려요');
+    if (natExact || natV2) toast('휴식이 끝나면 폰 알림으로 알려드려요');
     else {
       toast('제시각에 울리려면 이어서 뜨는 화면에서 \u2018알람 및 리마인더\u2019를 허용해 주세요', 4500);
       setTimeout(function () { nat('LocalNotifications', 'changeExactNotificationSetting').then(natCheckExact); }, 1500);
@@ -2623,7 +2642,8 @@ function tickTimers() {
   // 안드로이드 앱에서 화면을 보고 있으면, 끝나기 직전에 예약한 폰 알람을 거두고 앱이 직접 소리·진동을 낸다(겹쳐 울리지 않게)
   if (resting && remain > 0 && remain <= 1 && restSwScheduled && isNative() && !document.hidden) {
     restSwScheduled = false;
-    nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
+    if (natV2) nat('RestTimer', 'stop');
+    else nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
   }
   if (resting && remain <= 0) {
     // 앱이 멈춰 있다 늦게 알아챈 경우(끝난 지 1.5초 넘음) 서비스워커가 이미 폰 알림을 보냈으므로 소리·진동은 생략
@@ -3763,7 +3783,7 @@ var HELP = [
     'GitHub에 연결돼 있으면 데이터 카드의 **예전 버전에서 되돌리기**로 실수로 지운 운동을 되살리거나 그때 상태로 돌아갈 수 있어요.',
     '가끔 **백업 파일 저장**도 해 두세요. 기기를 바꾸거나 문제가 생겼을 때 **백업 불러오기**로 합치거나 바꿀 수 있어요.',
     '브라우저의 **홈 화면에 추가**로 앱처럼 쓰면 더 빠르고, 휴식 끝 **폰 알림**도 더 잘 와요.',
-    '**안드로이드 앱**(설치 파일)으로 쓰면 휴식 끝 알림이 화면이 꺼져 있어도 제시각에 울리고, 휴식 중에는 폰 상단에 남은 시간이 표시되고, 운동 중에는 화면이 꺼지지 않아요. 뒤로가기로 메뉴·화면을 닫을 수 있어요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.'
+    '**안드로이드 앱**(설치 파일)으로 쓰면 휴식 끝 알림이 화면이 꺼져 있어도 제시각에 울리고, 휴식 중에는 폰 상단에 남은 시간이 표시되고([+30초]·[건너뛰기] 버튼으로 바로 조절), 운동 중에는 화면이 꺼지지 않아요. 뒤로가기로 메뉴·화면을 닫을 수 있어요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.'
   ]],
   ['이렇게 쓰면 좋아요', '하루 흐름 예시', [
     '운동 전: 루틴을 시작하고 각 종목의 **다음 목표 줄**을 훑어봐요. 무게를 올릴 종목은 목표 줄을 눌러 한 번에 채워요.',
@@ -4345,7 +4365,7 @@ $('minibar').addEventListener('click', function () { if (active) openEditor('liv
   document.addEventListener(ev, unlockAudio, { passive: true, once: true });
 });
 setInterval(tickTimers, 500);
-document.addEventListener('visibilitychange', function () { if (!document.hidden) { natInit(); natCheckExact(); adoptStoredActive(); tickTimers(); syncNow(false); } else scheduleRestNotify(); });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { natInit(); natCheckExact(); nat('RestTimer', 'state').then(natApplyAction); adoptStoredActive(); tickTimers(); syncNow(false); } else scheduleRestNotify(); });
 // 인터넷이 다시 연결되면 못 올린 변경을 올리고 최신 내용을 합친다
 window.addEventListener('online', function () { lastPull = 0; syncNow(false); });
 $('sync-chip').addEventListener('click', function () { syncNow(true); });
