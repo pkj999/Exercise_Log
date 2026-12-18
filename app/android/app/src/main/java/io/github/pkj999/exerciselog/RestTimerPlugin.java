@@ -1,83 +1,69 @@
 package io.github.pkj999.exerciselog;
 
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
-import android.os.Bundle;
-import androidx.core.app.NotificationCompat;
+import android.content.SharedPreferences;
+import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
- * 휴식 중 폰 상단(알림창·잠금화면, 지원 기기는 상태 표시줄 칩)에 남은 시간이 줄어드는 타이머를 띄운다.
- * 소리 없는 진행 중 알림이며, 휴식이 끝나는 시각에 저절로 사라진다. 끝 알람 자체는 LocalNotifications가 울린다.
+ * 웹 화면(index.html)에서 부르는 휴식 타이머 플러그인. 실제 동작은 RestReceiver.
+ * start({end, title, body, endBody, alarm}) / stop() / state({consume}) · 이벤트 'action'(알림 버튼을 눌렀을 때)
  */
 @CapacitorPlugin(name = "RestTimer")
 public class RestTimerPlugin extends Plugin {
 
-    private static final String CHANNEL = "rest_timer";
-    private static final int ID = 7002;
+    private static RestTimerPlugin instance;
 
-    private NotificationManager nm() {
-        return (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+    @Override
+    public void load() {
+        instance = this;
     }
 
     @PluginMethod
     public void start(PluginCall call) {
-        Context ctx = getContext();
-        NotificationManager nm = nm();
-        long end = call.getDouble("end", 0.0).longValue();
-        long left = end - System.currentTimeMillis();
-        if (left <= 0) {
-            nm.cancel(ID);
-            call.resolve();
-            return;
-        }
-        if (nm.getNotificationChannel(CHANNEL) == null) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "휴식 타이머", NotificationManager.IMPORTANCE_DEFAULT);
-            ch.setDescription("휴식 중 남은 시간을 상단에 보여줘요 (소리 없음)");
-            ch.setSound(null, null);
-            ch.enableVibration(false);
-            ch.setShowBadge(false);
-            nm.createNotificationChannel(ch);
-        }
-        Intent open = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
-        PendingIntent pi = open == null ? null
-            : PendingIntent.getActivity(ctx, ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Bundle extras = new Bundle();
-        extras.putBoolean("android.requestPromotedOngoing", true); // 안드로이드 16+: 상태 표시줄 칩(실시간 알림) 요청
-        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_rest)
-            .setColor(0xFF1A68DB)
-            .setContentTitle(call.getString("title", "휴식 중"))
-            .setContentText(call.getString("body", ""))
-            .setOngoing(true)
-            .setSilent(true)
-            .setOnlyAlertOnce(true)
-            .setShowWhen(true)
-            .setWhen(end)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
-            .setTimeoutAfter(left)
-            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addExtras(extras);
-        if (pi != null) b.setContentIntent(pi);
-        try {
-            nm.notify(ID, b.build());
-        } catch (SecurityException e) {
-            // 알림 권한이 없으면 조용히 넘어간다
+        Context c = getContext();
+        // 시각(밀리초)은 큰 정수라 getDouble로 읽으면 0이 된다 — optLong으로 읽는다
+        long end = call.getData().optLong("end", 0);
+        if (end <= System.currentTimeMillis()) {
+            RestReceiver.clear(c, false);
+        } else {
+            RestReceiver.schedule(c, end, call.getString("title", "휴식 중"), call.getString("body", ""),
+                call.getString("endBody", "다음 세트를 시작하세요"), call.getBoolean("alarm", true));
         }
         call.resolve();
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        nm().cancel(ID);
+        RestReceiver.clear(getContext(), true);
         call.resolve();
+    }
+
+    @PluginMethod
+    public void state(PluginCall call) {
+        JSObject r = stateOf(getContext());
+        if (Boolean.TRUE.equals(call.getBoolean("consume", false))) {
+            RestReceiver.prefs(getContext()).edit().remove("actAt").remove("actEnd").apply();
+        }
+        call.resolve(r);
+    }
+
+    static JSObject stateOf(Context c) {
+        SharedPreferences p = RestReceiver.prefs(c);
+        JSObject r = new JSObject();
+        r.put("v", 2);
+        r.put("end", p.getLong("end", 0));
+        r.put("actAt", p.getLong("actAt", 0));
+        r.put("actEnd", p.getLong("actEnd", 0));
+        return r;
+    }
+
+    /** 알림 버튼을 눌렀을 때 앱이 떠 있으면 바로 알려 준다 */
+    static void emit(Context c) {
+        RestTimerPlugin pl = instance;
+        if (pl != null) pl.notifyListeners("action", stateOf(c));
     }
 }

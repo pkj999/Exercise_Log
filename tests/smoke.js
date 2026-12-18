@@ -360,7 +360,7 @@ let BASE = '';
         window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
         const k = pl + '.' + m, o2 = window.__natR || {};
         const r = k in o2 ? o2[k] : { 'LocalNotifications.requestPermissions': { display: 'granted' }, 'LocalNotifications.checkPermissions': { display: 'granted' },
-          'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' }, 'LocalNotifications.schedule': { notifications: [{ id: 7001 }] },
+          'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' }, 'LocalNotifications.schedule': { notifications: [{ id: 7001 }] }, 'RestTimer.state': { v: 2, actAt: 0 },
           'Filesystem.writeFile': { uri: 'file:///cache/backup.json' } }[k];
         return r === 'reject' ? Promise.reject(new Error('denied')) : Promise.resolve(r || {});
       }, addListener: (pl, ev, cb) => { (window.__natL = window.__natL || {})[pl + '.' + ev] = cb; } };
@@ -380,22 +380,31 @@ let BASE = '';
       assert((await calls('KeepAwake.keepAwake')).length, '운동 시작 때 화면 켜두기를 부르지 않음');
       await p.locator('.page.in section.block').nth(0).locator('[data-e="check"]').nth(1).click(); await p.waitForTimeout(300);
       assert((await calls('Haptics.impact')).length, '세트 체크 진동이 없음');
-      const sch = await calls('LocalNotifications.schedule');
-      assert(sch.length, '휴식 알람을 예약하지 않음');
-      const n = sch[sch.length - 1][2].notifications[0];
+      // 새 앱(v2): 알람 시계 방식 예약과 상단 타이머를 RestTimer 하나로 — LocalNotifications로는 예약하지 않음
+      eq((await calls('LocalNotifications.schedule')).length, 0, 'v2인데 예전 방식으로도 예약함');
       const restEnd = await p.evaluate(() => active.restEnd);
-      eq(new Date(n.schedule.at).getTime(), restEnd, '알람 시각 = 휴식 끝');
-      eq(n.channelId, 'rest', '알림 채널');
       const rt = await calls('RestTimer.start');
-      eq(rt.length && rt[rt.length - 1][2].end, restEnd, '상단 타이머 끝 시각 = 휴식 끝');
+      assert(rt.length, '휴식 알람·상단 타이머를 시작하지 않음');
+      eq(rt[rt.length - 1][2].end, restEnd, '알람 시각 = 휴식 끝');
+      eq(rt[rt.length - 1][2].alarm, true, '알림 설정이 켜져 있으면 끝 알람도 예약');
+      // 알림의 [+30초] → 앱 화면의 휴식 시간도 늘어남
+      const tot = await p.evaluate(() => active.restTotal);
+      await p.evaluate((e) => window.__natL['RestTimer.action']({ v: 2, actAt: Date.now(), actEnd: e + 30000 }), restEnd); await p.waitForTimeout(200);
+      eq(await p.evaluate(() => active.restEnd), restEnd + 30000, '알림 +30초가 화면에 반영');
+      eq(await p.evaluate(() => active.restTotal), tot + 30, '진행 막대 기준도 +30초');
+      assert((await calls('RestTimer.state')).some((c) => c[2].consume), '반영한 알림 버튼 기록을 지우지 않음');
+      // 알림의 [건너뛰기] → 앱 화면의 휴식도 끝남
+      await p.evaluate(() => window.__natL['RestTimer.action']({ v: 2, actAt: Date.now(), actEnd: 0 })); await p.waitForTimeout(200);
+      eq(await p.evaluate(() => active.restEnd), 0, '알림 건너뛰기가 화면에 반영');
+      // 앱 안에서 다시 휴식 시작 후 건너뛰기 → 폰 알람·상단 타이머 내림
+      await p.evaluate(() => { active.restTotal = 60; active.restEnd = Date.now() + 60000; saveActive(); scheduleRestNotify(); tickTimers(); }); await p.waitForTimeout(200);
       await clear();
       await p.locator('.page.in [data-e="rest-skip"]').click(); await p.waitForTimeout(200);
-      assert((await calls('LocalNotifications.cancel')).length, '건너뛰면 알람을 취소하지 않음');
-      assert((await calls('RestTimer.stop')).length, '건너뛰면 상단 타이머를 내리지 않음');
+      assert((await calls('RestTimer.stop')).length, '건너뛰면 폰 알람·상단 타이머를 내리지 않음');
       // 화면을 보고 있는 채로 휴식이 끝나면: 폰 알람은 거두고 앱이 직접 소리·진동
       await p.evaluate(() => { data.settings.sound = true; window.__beeps = 0; window.beep = () => { window.__beeps++; }; active.restTotal = 2; active.restEnd = Date.now() + 1800; saveActive(); scheduleRestNotify(); });
       await clear(); await p.waitForTimeout(2600);
-      assert((await calls('LocalNotifications.cancel')).length, '끝나기 직전 폰 알람을 거두지 않음');
+      assert((await calls('RestTimer.stop')).length, '끝나기 직전 폰 알람을 거두지 않음');
       eq(await p.evaluate(() => window.__beeps), 1, '화면을 보고 있으면 앱이 직접 소리');
       assert((await calls('Haptics.vibrate')).length, '화면을 보고 있으면 앱이 직접 진동');
     });
@@ -446,7 +455,7 @@ let BASE = '';
     });
     await p.reload(); await p.waitForTimeout(600);
     const has = (k) => p.evaluate((k) => window.__nat.some((c) => c[0] + '.' + c[1] === k), k);
-    await check('안드로이드 앱: 동기화로 켜져 온 알림 설정이면 권한을 요청, 알람 예약이 거절돼도 앱이 직접 울림', async () => {
+    await check('안드로이드 앱(예전 설치본): 동기화로 켜져 온 알림 설정이면 권한을 요청, 알람 예약이 거절돼도 앱이 직접 울림', async () => {
       assert(await has('LocalNotifications.requestPermissions'), '앱을 켰을 때 알림 권한을 요청하지 않음');
       await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(400);
       await p.evaluate(() => { window.__beeps = 0; window.beep = () => { window.__beeps++; }; document.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true); });

@@ -31,6 +31,9 @@
   그대로 불러온다. 그래서 `index.html`만 고친 경우는 APK를 다시 만들 필요가 없다(앱을 다시 열면 반영).
   - 폰 기능(휴식 알람·화면 켜두기·진동·백업 공유)은 `index.html`의 `isNative()`/`nat()`로 부른다. 브라우저에서는 아무것도 안 함.
     이 부분을 고치면 `tests/smoke.js`의 가짜 `window.Capacitor` 점검도 함께 고칠 것.
+  - 휴식 끝 알람(알람 시계 방식)·상단 카운트다운·알림의 [+30초]/[건너뛰기]는 직접 만든 네이티브 코드
+    (`app/android/.../RestReceiver.java`, `RestTimerPlugin.java`)가 맡는다. 웹 쪽은 `nat('RestTimer', ...)`로 부르고,
+    예전 설치본(`natV2` false)이면 LocalNotifications 방식으로 대신 예약한다.
   - 플러그인 추가·아이콘·권한 등 `app/` 자체를 바꾸면 APK를 다시 만들어야 한다. 빌드는 비공개 저장소
     `pkj999/2026_Exercise_Log_Data`의 Actions(`.github/workflows/android.yml`)가 하고, 결과는 그 저장소 Releases의
     `android`에 올라간다. 다시 빌드하려면 그 저장소의 `android/build-request.txt`를 바꿔서 푸시.
