@@ -544,7 +544,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 29;
+var APP_VERSION = 30;
 var APP_BUILD_DATE = '2026-12-18';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -2479,7 +2479,31 @@ function natInit() {
   if (!isNative() || natReady) return;
   natReady = true;
   nat('LocalNotifications', 'createChannel', { id: 'rest', name: '휴식 끝 알림', description: '휴식 타이머가 끝나면 알려줘요', importance: 5, visibility: 1, vibration: true });
-  natCheckExact();
+  natCheckExact().then(natEnsurePerm);
+  // 폰 뒤로가기: 앱이 직접 받아서 메뉴 → 화면 → 운동 탭 순으로 닫고, 맨 처음 화면에서는 두 번 눌러야 나간다
+  try { Capacitor.addListener('App', 'backButton', natBack); } catch (e) {}
+}
+// 알림 설정은 GitHub 동기화로 켜진 채 들어올 수 있다 — 그러면 앱에서는 권한을 받은 적이 없어 알람이 조용히 실패하므로 처음 켤 때 확인
+function natEnsurePerm() {
+  if (!data.settings.restNotify) return;
+  nat('LocalNotifications', 'checkPermissions').then(function (r) {
+    if (r && r.display === 'granted') return r;
+    return nat('LocalNotifications', 'requestPermissions');
+  }).then(function (r) {
+    if (!r || r.display !== 'granted') { toast('휴식 끝 알림이 꺼져 있어요. 폰 설정 → 앱 → 운동일지 → 알림에서 허용해 주세요.', 5000); return; }
+    if (!natExact) toast('알람이 제시각에 울리게 하려면 \u2018알람 및 리마인더\u2019를 허용해 주세요', 6000,
+      { label: '허용', fn: function () { nat('LocalNotifications', 'changeExactNotificationSetting').then(natCheckExact).then(scheduleRestNotify); } });
+    scheduleRestNotify();
+  });
+}
+var natBackAt = 0;
+function natBack() {
+  if (sheetOpen) { hideSheet(); return; }
+  if (pages.length) { closePage(); return; }
+  if (currentTab !== 'workout') { switchTab('workout'); return; }
+  if (Date.now() - natBackAt < 2000) { natBackAt = 0; nat('App', 'minimizeApp'); return; }
+  natBackAt = Date.now();
+  toast('한 번 더 누르면 나가요');
 }
 // 정확한 시각 알람(알람 및 리마인더) 허용 여부 — 설정 화면에 다녀오면 다시 확인
 function natCheckExact() {
@@ -2488,12 +2512,28 @@ function natCheckExact() {
 // 휴식 끝 알림을 폰 알람으로 예약 — 앱 화면 타이머와 달리 화면이 꺼지거나 다른 앱을 써도 제시각에 울린다
 function natScheduleRest() {
   nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
+  natRestTimer();
   if (!active || !active.restEnd || !data.settings.restNotify || active.restEnd <= Date.now()) return false;
+  var end = active.restEnd;
   nat('LocalNotifications', 'schedule', { notifications: [{
     id: REST_NOTIF_ID, title: '휴식 끝!', body: '다음 세트를 시작하세요 · ' + active.name, channelId: 'rest', smallIcon: 'ic_stat_rest',
-    schedule: { at: new Date(active.restEnd), allowWhileIdle: true }, isExactNotification: natExact, foreground: true
-  }] });
+    schedule: { at: new Date(end), allowWhileIdle: true }, isExactNotification: natExact, foreground: true
+  }] }).then(function (r) {
+    // 예약이 거절되면(알림 권한 없음 등) 화면을 보고 있을 때라도 앱이 직접 소리·진동을 내도록 표시를 되돌린다
+    if (r && r.notifications) return;
+    if (active && active.restEnd === end) restSwScheduled = false;
+    if (!natWarned) { natWarned = true; toast('폰 알람을 예약하지 못했어요. 알림 권한을 확인해 주세요.', 4500); }
+  });
   return true;
+}
+var natWarned = false;
+// 휴식 중에는 폰 상단(알림창·잠금화면)에 남은 시간이 줄어드는 타이머를 띄운다 — 앱 안의 RestTimer 플러그인
+function natRestTimer() {
+  if (!isNative()) return;
+  if (active && active.restEnd > Date.now()) {
+    var b = active.exercises && active.exercises.filter(function (x) { return x.sets.some(function (st) { return !st.done; }); })[0];
+    nat('RestTimer', 'start', { end: active.restEnd, title: '휴식 중', body: active.name + (b ? ' · 다음: ' + exName(b.exId) : '') });
+  } else nat('RestTimer', 'stop');
 }
 // 운동 중에는 화면이 꺼지지 않게 (설정에서 끌 수 있음)
 function natSyncAwake() {
@@ -2570,7 +2610,7 @@ function stopRest() {
   if (!active) return;
   active.restEnd = 0; saveActive(); tickTimers();
   clearTimeout(restNotifyTimer); restSwScheduled = false;
-  if (isNative()) nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
+  if (isNative()) { nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] }); natRestTimer(); }
   else swPost({ type: 'rest-cancel' });
 }
 function tickTimers() {
@@ -2580,11 +2620,17 @@ function tickTimers() {
   for (var i = 0; i < els.length; i++) els[i].textContent = active ? fmtTimer((now - active.start) / 1000) : '0:00';
   var resting = !!(active && active.restEnd);
   var remain = resting ? (active.restEnd - now) / 1000 : 0;
+  // 안드로이드 앱에서 화면을 보고 있으면, 끝나기 직전에 예약한 폰 알람을 거두고 앱이 직접 소리·진동을 낸다(겹쳐 울리지 않게)
+  if (resting && remain > 0 && remain <= 1 && restSwScheduled && isNative() && !document.hidden) {
+    restSwScheduled = false;
+    nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
+  }
   if (resting && remain <= 0) {
     // 앱이 멈춰 있다 늦게 알아챈 경우(끝난 지 1.5초 넘음) 서비스워커가 이미 폰 알림을 보냈으므로 소리·진동은 생략
-    // 안드로이드 앱은 예약한 폰 알람이 제시각에 울리므로, 화면을 보고 있어도 소리·진동을 겹쳐 내지 않는다
+    // 안드로이드 앱은 화면을 안 보고 있었으면 폰 알람이 이미 울렸으므로 소리·진동을 생략
     var notified = active.restNotified || (restSwScheduled && (isNative() || now - active.restEnd > 1500));
     active.restEnd = 0; saveActive(); resting = false; restSwScheduled = false;
+    if (isNative()) nat('RestTimer', 'stop');
     restAlert(notified);
   }
   Array.prototype.forEach.call(document.querySelectorAll('.js-restbar'), function (b) { b.hidden = !resting; });
@@ -3717,7 +3763,7 @@ var HELP = [
     'GitHub에 연결돼 있으면 데이터 카드의 **예전 버전에서 되돌리기**로 실수로 지운 운동을 되살리거나 그때 상태로 돌아갈 수 있어요.',
     '가끔 **백업 파일 저장**도 해 두세요. 기기를 바꾸거나 문제가 생겼을 때 **백업 불러오기**로 합치거나 바꿀 수 있어요.',
     '브라우저의 **홈 화면에 추가**로 앱처럼 쓰면 더 빠르고, 휴식 끝 **폰 알림**도 더 잘 와요.',
-    '**안드로이드 앱**(설치 파일)으로 쓰면 휴식 끝 알림이 화면이 꺼져 있어도 제시각에 울리고, 운동 중에는 화면이 꺼지지 않아요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.'
+    '**안드로이드 앱**(설치 파일)으로 쓰면 휴식 끝 알림이 화면이 꺼져 있어도 제시각에 울리고, 휴식 중에는 폰 상단에 남은 시간이 표시되고, 운동 중에는 화면이 꺼지지 않아요. 뒤로가기로 메뉴·화면을 닫을 수 있어요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.'
   ]],
   ['이렇게 쓰면 좋아요', '하루 흐름 예시', [
     '운동 전: 루틴을 시작하고 각 종목의 **다음 목표 줄**을 훑어봐요. 무게를 올릴 종목은 목표 줄을 눌러 한 번에 채워요.',
