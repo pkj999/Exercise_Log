@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">운동일지</string>
+    <string name="title_activity_main">운동일지</string>
+    <string name="package_name">io.github.pkj999.exerciselog</string>
+    <string name="custom_url_scheme">io.github.pkj999.exerciselog</string>
+</resources>
