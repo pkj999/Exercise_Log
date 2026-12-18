@@ -358,10 +358,12 @@ let BASE = '';
       window.__nat = [];
       window.Capacitor = { isNativePlatform: () => true, nativePromise: (pl, m, o) => {
         window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
-        const r = { 'LocalNotifications.requestPermissions': { display: 'granted' }, 'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' },
-          'Filesystem.writeFile': { uri: 'file:///cache/backup.json' } }[pl + '.' + m];
-        return Promise.resolve(r || {});
-      } };
+        const k = pl + '.' + m, o2 = window.__natR || {};
+        const r = k in o2 ? o2[k] : { 'LocalNotifications.requestPermissions': { display: 'granted' }, 'LocalNotifications.checkPermissions': { display: 'granted' },
+          'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' }, 'LocalNotifications.schedule': { notifications: [{ id: 7001 }] },
+          'Filesystem.writeFile': { uri: 'file:///cache/backup.json' } }[k];
+        return r === 'reject' ? Promise.reject(new Error('denied')) : Promise.resolve(r || {});
+      }, addListener: (pl, ev, cb) => { (window.__natL = window.__natL || {})[pl + '.' + ev] = cb; } };
     });
     await p.reload(); await p.waitForTimeout(500);
     const calls = (f) => p.evaluate((f) => window.__nat.filter((c) => (c[0] + '.' + c[1]).startsWith(f)), f);
@@ -384,9 +386,18 @@ let BASE = '';
       const restEnd = await p.evaluate(() => active.restEnd);
       eq(new Date(n.schedule.at).getTime(), restEnd, '알람 시각 = 휴식 끝');
       eq(n.channelId, 'rest', '알림 채널');
+      const rt = await calls('RestTimer.start');
+      eq(rt.length && rt[rt.length - 1][2].end, restEnd, '상단 타이머 끝 시각 = 휴식 끝');
       await clear();
       await p.locator('.page.in [data-e="rest-skip"]').click(); await p.waitForTimeout(200);
       assert((await calls('LocalNotifications.cancel')).length, '건너뛰면 알람을 취소하지 않음');
+      assert((await calls('RestTimer.stop')).length, '건너뛰면 상단 타이머를 내리지 않음');
+      // 화면을 보고 있는 채로 휴식이 끝나면: 폰 알람은 거두고 앱이 직접 소리·진동
+      await p.evaluate(() => { data.settings.sound = true; window.__beeps = 0; window.beep = () => { window.__beeps++; }; active.restTotal = 2; active.restEnd = Date.now() + 1800; saveActive(); scheduleRestNotify(); });
+      await clear(); await p.waitForTimeout(2600);
+      assert((await calls('LocalNotifications.cancel')).length, '끝나기 직전 폰 알람을 거두지 않음');
+      eq(await p.evaluate(() => window.__beeps), 1, '화면을 보고 있으면 앱이 직접 소리');
+      assert((await calls('Haptics.vibrate')).length, '화면을 보고 있으면 앱이 직접 진동');
     });
     await check('안드로이드 앱: 운동을 마치면 화면 켜두기 해제, 백업은 공유 화면으로', async () => {
       await clear();
@@ -400,6 +411,50 @@ let BASE = '';
       assert(w.length && JSON.parse(w[0][2].data).workouts, '백업 파일을 만들지 않음');
       const sh = await calls('Share.share');
       eq(sh.length && sh[0][2].files[0], 'file:///cache/backup.json', '공유 화면으로 넘긴 파일');
+    });
+    await check('안드로이드 앱: 뒤로가기 → 메뉴·화면 닫기, 운동 탭으로, 두 번 눌러야 나감', async () => {
+      const back = async () => { await p.evaluate(() => window.__natL['App.backButton']()); await p.waitForTimeout(350); };
+      assert(await p.evaluate(() => typeof (window.__natL || {})['App.backButton'] === 'function'), '뒤로가기 리스너를 등록하지 않음');
+      await tab(p, 'history');
+      await p.locator('[data-a="open-workout"]').first().click(); await p.waitForTimeout(400);
+      eq(await p.evaluate(() => pages.length), 1, '기록 상세가 열려야 함');
+      await p.evaluate(() => actionSheet('테스트', [{ label: 'a' }])); await p.waitForTimeout(100);
+      await back();
+      eq(await p.evaluate(() => [sheetOpen, pages.length].join()), 'false,1', '메뉴만 닫힘');
+      await back();
+      eq(await p.evaluate(() => pages.length), 0, '화면이 닫힘');
+      eq(await p.evaluate(() => currentTab), 'history', '탭은 그대로');
+      await back();
+      eq(await p.evaluate(() => currentTab), 'workout', '운동 탭으로');
+      await clear(); await back();
+      eq((await calls('App.minimizeApp')).length, 0, '한 번만 누르면 안 나감');
+      await back();
+      eq((await calls('App.minimizeApp')).length, 1, '두 번 누르면 나감');
+    });
+    await ctx.close();
+  }
+  if (FIX) {
+    const fx = JSON.parse(JSON.stringify(fixture)); fx.settings.restNotify = true; fx.settings.sound = true;
+    const { ctx, p } = await newPage(browser, fx, { label: '안드로이드-권한' });
+    page = p;
+    await p.addInitScript(() => {
+      window.__nat = []; window.__natR = { 'LocalNotifications.checkPermissions': { display: 'prompt' }, 'LocalNotifications.requestPermissions': { display: 'granted' }, 'LocalNotifications.schedule': 'reject' };
+      window.Capacitor = { isNativePlatform: () => true, addListener: () => {}, nativePromise: (pl, m, o) => {
+        window.__nat.push([pl, m]); const k = pl + '.' + m, r = window.__natR[k];
+        return r === 'reject' ? Promise.reject(new Error('x')) : Promise.resolve(r || {});
+      } };
+    });
+    await p.reload(); await p.waitForTimeout(600);
+    const has = (k) => p.evaluate((k) => window.__nat.some((c) => c[0] + '.' + c[1] === k), k);
+    await check('안드로이드 앱: 동기화로 켜져 온 알림 설정이면 권한을 요청, 알람 예약이 거절돼도 앱이 직접 울림', async () => {
+      assert(await has('LocalNotifications.requestPermissions'), '앱을 켰을 때 알림 권한을 요청하지 않음');
+      await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(400);
+      await p.evaluate(() => { window.__beeps = 0; window.beep = () => { window.__beeps++; }; document.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true); });
+      await p.evaluate(() => { active.restTotal = 2; active.restEnd = Date.now() + 1500; saveActive(); scheduleRestNotify(); });
+      await p.waitForTimeout(300);
+      eq(await p.evaluate(() => restSwScheduled), false, '예약이 거절됐는데 예약된 것으로 남음');
+      await p.waitForTimeout(1800);
+      eq(await p.evaluate(() => window.__beeps), 1, '앱 소리');
     });
     await ctx.close();
   }
