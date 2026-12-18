@@ -544,7 +544,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 28;
+var APP_VERSION = 29;
 var APP_BUILD_DATE = '2026-12-18';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -577,7 +577,7 @@ function emptyData() {
   MUSCLES.forEach(function (m) { targets[m] = DEFAULT_SET_TARGETS[m] || 0; });
   return {
     v: 1, exercises: [], routines: [], workouts: [], deleted: {},
-    settings: { rest: 90, sound: true, vibrate: true, theme: 'auto', prefillPrev: true, gymMoves: [], setTargets: targets, restNotify: false }
+    settings: { rest: 90, sound: true, vibrate: true, theme: 'auto', prefillPrev: true, gymMoves: [], setTargets: targets, restNotify: false, keepAwake: true }
   };
 }
 
@@ -979,6 +979,7 @@ function normalize(o) {
   d.settings.theme = ['auto', 'light', 'dark'].indexOf(s.theme) >= 0 ? s.theme : 'auto';
   d.settings.prefillPrev = s.prefillPrev !== false;
   d.settings.restNotify = !!s.restNotify;
+  d.settings.keepAwake = s.keepAwake !== false;
   d.settings.setTargets = {};
   MUSCLES.forEach(function (m) {
     var v = s.setTargets && num(s.setTargets[m]);
@@ -2398,6 +2399,7 @@ function toggleCheck(c, ed, el, changed) {
       return;
     }
     s.done = true;
+    natHaptic('check');
     // PR 판정 — 이전 기록이 있는 종목만 (처음 하는 종목은 표시 안 함)
     if (isWork(s)) {
       var hist = bestBefore(c.b.exId, o.start, o.id);
@@ -2464,7 +2466,49 @@ function startRest(sec) {
 // 기다릴 수 있어 휴식 5분 이내는 제때 알림이 온다. 앱을 보고 있으면 서비스워커는 알림을 건너뛰고 앱 안 알림이 울린다.
 // 서비스워커가 없는 환경(미리보기 등)에서만 예전처럼 화면 타이머로 알린다.
 var restNotifyTimer = null, restSwScheduled = false;
-function notifyAllowed() { return data.settings.restNotify && 'Notification' in window && Notification.permission === 'granted'; }
+// ---------- 안드로이드 앱(Capacitor 껍데기, app/ 폴더)에서만 쓰는 기능 ----------
+// 안드로이드 앱은 이 웹앱(GitHub Pages)을 그대로 불러오고, 앱이 끼워 넣는 Capacitor 브리지(window.Capacitor)로 폰 기능을 쓴다.
+// 브라우저에서는 window.Capacitor가 없으므로 아래 함수들은 아무것도 하지 않는다. (브리지가 늦게 붙을 수 있어 매번 확인)
+function isNative() { return !!(window.Capacitor && typeof Capacitor.nativePromise === 'function' && Capacitor.isNativePlatform && Capacitor.isNativePlatform()); }
+function nat(plugin, method, opts) {
+  if (!isNative()) return Promise.resolve(null);
+  try { return Promise.resolve(Capacitor.nativePromise(plugin, method, opts || {})).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); }
+}
+var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false;
+function natInit() {
+  if (!isNative() || natReady) return;
+  natReady = true;
+  nat('LocalNotifications', 'createChannel', { id: 'rest', name: '휴식 끝 알림', description: '휴식 타이머가 끝나면 알려줘요', importance: 5, visibility: 1, vibration: true });
+  natCheckExact();
+}
+// 정확한 시각 알람(알람 및 리마인더) 허용 여부 — 설정 화면에 다녀오면 다시 확인
+function natCheckExact() {
+  return nat('LocalNotifications', 'checkExactNotificationSetting').then(function (r) { natExact = !!(r && r.exact_alarm === 'granted'); });
+}
+// 휴식 끝 알림을 폰 알람으로 예약 — 앱 화면 타이머와 달리 화면이 꺼지거나 다른 앱을 써도 제시각에 울린다
+function natScheduleRest() {
+  nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
+  if (!active || !active.restEnd || !data.settings.restNotify || active.restEnd <= Date.now()) return false;
+  nat('LocalNotifications', 'schedule', { notifications: [{
+    id: REST_NOTIF_ID, title: '휴식 끝!', body: '다음 세트를 시작하세요 · ' + active.name, channelId: 'rest', smallIcon: 'ic_stat_rest',
+    schedule: { at: new Date(active.restEnd), allowWhileIdle: true }, isExactNotification: natExact, foreground: true
+  }] });
+  return true;
+}
+// 운동 중에는 화면이 꺼지지 않게 (설정에서 끌 수 있음)
+function natSyncAwake() {
+  if (!isNative()) return;
+  var want = !!active && data.settings.keepAwake !== false;
+  if (want === natAwake) return;
+  natAwake = want;
+  nat('KeepAwake', want ? 'keepAwake' : 'allowSleep');
+}
+function natHaptic(kind) {
+  if (!isNative() || !data.settings.vibrate) return;
+  if (kind === 'rest') nat('Haptics', 'vibrate', { duration: 400 });
+  else nat('Haptics', 'impact', { style: 'LIGHT' });
+}
+function notifyAllowed() { return data.settings.restNotify && (isNative() || ('Notification' in window && Notification.permission === 'granted')); }
 function restNotifyPayload() {
   return { title: '휴식 끝!', options: { body: '다음 세트를 시작하세요 · ' + (active ? active.name : ''), tag: 'rest-timer', renotify: true,
     vibrate: data.settings.vibrate ? [200, 100, 200] : undefined, icon: 'icon-192.png', badge: 'icon-192.png' } };
@@ -2476,6 +2520,7 @@ function swPost(msg) {
 }
 function scheduleRestNotify() {
   clearTimeout(restNotifyTimer); restSwScheduled = false;
+  if (isNative()) { restSwScheduled = natScheduleRest(); return; }
   if (!active || !active.restEnd || !notifyAllowed()) { swPost({ type: 'rest-cancel' }); return; }
   var pl = restNotifyPayload();
   if (swPost({ type: 'rest-schedule', at: active.restEnd, title: pl.title, options: pl.options })) { restSwScheduled = true; return; }
@@ -2492,7 +2537,20 @@ function fireRestNotify() {
   } catch (e) {}
 }
 async function toggleRestNotify() {
-  if (data.settings.restNotify) { data.settings.restNotify = false; save(); refreshTab(); return; }
+  if (data.settings.restNotify) { data.settings.restNotify = false; save(); refreshTab(); scheduleRestNotify(); return; }
+  if (isNative()) {
+    var pr = await nat('LocalNotifications', 'requestPermissions');
+    if (!pr || pr.display !== 'granted') { toast('알림이 허용되지 않았어요. 폰 설정 → 앱 → 운동일지 → 알림에서 허용해 주세요.', 4500); return; }
+    data.settings.restNotify = true; save(); refreshTab();
+    await natCheckExact();
+    if (natExact) toast('휴식이 끝나면 폰 알림으로 알려드려요');
+    else {
+      toast('제시각에 울리려면 이어서 뜨는 화면에서 \u2018알람 및 리마인더\u2019를 허용해 주세요', 4500);
+      setTimeout(function () { nat('LocalNotifications', 'changeExactNotificationSetting').then(natCheckExact); }, 1500);
+    }
+    scheduleRestNotify();
+    return;
+  }
   if (!('Notification' in window)) { toast('이 브라우저는 알림을 지원하지 않아요. 홈 화면에 추가한 앱에서 다시 시도해 주세요.', 4000); return; }
   var perm = Notification.permission;
   if (perm !== 'granted') { try { perm = await Notification.requestPermission(); } catch (e) { perm = 'denied'; } }
@@ -2512,17 +2570,20 @@ function stopRest() {
   if (!active) return;
   active.restEnd = 0; saveActive(); tickTimers();
   clearTimeout(restNotifyTimer); restSwScheduled = false;
-  swPost({ type: 'rest-cancel' });
+  if (isNative()) nat('LocalNotifications', 'cancel', { notifications: [{ id: REST_NOTIF_ID }] });
+  else swPost({ type: 'rest-cancel' });
 }
 function tickTimers() {
   var now = Date.now();
+  natSyncAwake();
   var els = document.querySelectorAll('.js-elapsed');
   for (var i = 0; i < els.length; i++) els[i].textContent = active ? fmtTimer((now - active.start) / 1000) : '0:00';
   var resting = !!(active && active.restEnd);
   var remain = resting ? (active.restEnd - now) / 1000 : 0;
   if (resting && remain <= 0) {
     // 앱이 멈춰 있다 늦게 알아챈 경우(끝난 지 1.5초 넘음) 서비스워커가 이미 폰 알림을 보냈으므로 소리·진동은 생략
-    var notified = active.restNotified || (restSwScheduled && now - active.restEnd > 1500);
+    // 안드로이드 앱은 예약한 폰 알람이 제시각에 울리므로, 화면을 보고 있어도 소리·진동을 겹쳐 내지 않는다
+    var notified = active.restNotified || (restSwScheduled && (isNative() || now - active.restEnd > 1500));
     active.restEnd = 0; saveActive(); resting = false; restSwScheduled = false;
     restAlert(notified);
   }
@@ -2557,7 +2618,8 @@ function restAlert(alreadyNotified) {
   // 폰 알림으로 이미 알렸으면(앱 밖에 있던 경우) 돌아왔을 때 소리·진동은 다시 내지 않는다
   if (!alreadyNotified) {
     if (data.settings.sound) beep();
-    if (data.settings.vibrate && navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch (e) {} }
+    if (isNative()) natHaptic('rest');
+    else if (data.settings.vibrate && navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch (e) {} }
   }
   toast('휴식 끝! 다음 세트를 시작하세요');
 }
@@ -3654,7 +3716,8 @@ var HELP = [
     '**GitHub 동기화**를 연결하면 기록이 내 저장소에 저장되고 여러 기기에서 같이 쓸 수 있어요. 인터넷이 끊겨도 이 기기에 보관했다가 다음에 합쳐서 올려요.',
     'GitHub에 연결돼 있으면 데이터 카드의 **예전 버전에서 되돌리기**로 실수로 지운 운동을 되살리거나 그때 상태로 돌아갈 수 있어요.',
     '가끔 **백업 파일 저장**도 해 두세요. 기기를 바꾸거나 문제가 생겼을 때 **백업 불러오기**로 합치거나 바꿀 수 있어요.',
-    '브라우저의 **홈 화면에 추가**로 앱처럼 쓰면 더 빠르고, 휴식 끝 **폰 알림**도 더 잘 와요.'
+    '브라우저의 **홈 화면에 추가**로 앱처럼 쓰면 더 빠르고, 휴식 끝 **폰 알림**도 더 잘 와요.',
+    '**안드로이드 앱**(설치 파일)으로 쓰면 휴식 끝 알림이 화면이 꺼져 있어도 제시각에 울리고, 운동 중에는 화면이 꺼지지 않아요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.'
   ]],
   ['이렇게 쓰면 좋아요', '하루 흐름 예시', [
     '운동 전: 루틴을 시작하고 각 종목의 **다음 목표 줄**을 훑어봐요. 무게를 올릴 종목은 목표 줄을 눌러 한 번에 채워요.',
@@ -3943,7 +4006,8 @@ function settingsTabHtml() {
     '<div class="row"><span>기본 휴식 시간</span><div class="stepper"><button data-a="rest-dec" aria-label="줄이기">−</button><b>' + fmtRest(s.rest) + '</b><button data-a="rest-inc" aria-label="늘리기">+</button></div></div>' +
     '<div class="row"><span>휴식 끝 알림음</span><button class="switch' + (s.sound ? ' on' : '') + '" data-a="toggle" data-k="sound" aria-label="알림음"></button></div>' +
     '<div class="row"><span>휴식 끝 진동</span><button class="switch' + (s.vibrate ? ' on' : '') + '" data-a="toggle" data-k="vibrate" aria-label="진동"></button></div>' +
-    '<div class="row"><span class="list-main"><span class="row-label">휴식 끝 폰 알림</span><small>앱을 벗어나 있어도 알려줘요 · 안드로이드 홈 화면 앱에서 가장 잘 동작, iOS는 늦을 수 있어요</small></span><button class="switch' + (s.restNotify && typeof Notification !== 'undefined' && Notification.permission !== 'denied' ? ' on' : '') + '" data-a="rest-notify" aria-label="휴식 끝 폰 알림"></button></div>' +
+    '<div class="row"><span class="list-main"><span class="row-label">휴식 끝 폰 알림</span><small>' + (isNative() ? '화면이 꺼져 있거나 다른 앱을 써도 제시각에 알려줘요' : '앱을 벗어나 있어도 알려줘요 · 안드로이드 홈 화면 앱에서 가장 잘 동작, iOS는 늦을 수 있어요') + '</small></span><button class="switch' + (s.restNotify && (isNative() || (typeof Notification !== 'undefined' && Notification.permission !== 'denied')) ? ' on' : '') + '" data-a="rest-notify" aria-label="휴식 끝 폰 알림"></button></div>' +
+    (isNative() ? '<div class="row"><span class="list-main"><span class="row-label">운동 중 화면 켜두기</span><small>운동이 진행 중일 때 화면이 저절로 꺼지지 않아요</small></span><button class="switch' + (s.keepAwake !== false ? ' on' : '') + '" data-a="toggle" data-k="keepAwake" aria-label="운동 중 화면 켜두기"></button></div>' : '') +
     '<div class="row"><span class="list-main"><span class="row-label">루틴 시작 시 지난 기록으로 채우기</span><small>끄면 루틴에 저장된 무게·횟수로 채워요</small></span><button class="switch' + (s.prefillPrev ? ' on' : '') + '" data-a="toggle" data-k="prefillPrev" aria-label="지난 기록으로 채우기"></button></div></div>';
   h += '<h2 class="sec-title">부위별 주간 목표 세트</h2><div class="card"><p class="hint left">기록 탭 \u2018부위별 세트\u2019에서 이 목표와 비교해요. 0이면 목표 없음. 주 10세트 안팎에서 시작해 몸 상태에 맞게 조절하세요.</p>' +
     MUSCLES.filter(function (m) { return m !== '유산소'; }).map(function (m) {
@@ -4025,6 +4089,15 @@ async function ghConnect() {
 function exportData() {
   var json = JSON.stringify(data, null, 1);
   var name = 'exercise-log-' + fmtDate(new Date()) + '.json';
+  if (isNative()) {
+    // 앱 안에서는 내려받기 링크가 동작하지 않으므로, 임시 파일을 만들어 공유 화면(파일함·드라이브 등에 저장)으로 넘긴다
+    nat('Filesystem', 'writeFile', { path: name, data: json, directory: 'CACHE', encoding: 'utf8' }).then(function (r) {
+      if (!r || !r.uri) { toast('백업 파일을 만들지 못했어요'); return; }
+      toast('저장할 곳(내 파일·드라이브 등)을 고르세요', 3000);
+      return nat('Share', 'share', { title: '운동일지 백업', files: [r.uri], dialogTitle: '백업 파일 저장' });
+    });
+    return;
+  }
   try {
     var a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
@@ -4226,7 +4299,7 @@ $('minibar').addEventListener('click', function () { if (active) openEditor('liv
   document.addEventListener(ev, unlockAudio, { passive: true, once: true });
 });
 setInterval(tickTimers, 500);
-document.addEventListener('visibilitychange', function () { if (!document.hidden) { adoptStoredActive(); tickTimers(); syncNow(false); } else scheduleRestNotify(); });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { natInit(); natCheckExact(); adoptStoredActive(); tickTimers(); syncNow(false); } else scheduleRestNotify(); });
 // 인터넷이 다시 연결되면 못 올린 변경을 올리고 최신 내용을 합친다
 window.addEventListener('online', function () { lastPull = 0; syncNow(false); });
 $('sync-chip').addEventListener('click', function () { syncNow(true); });
@@ -4235,6 +4308,7 @@ $('sync-chip').addEventListener('click', function () { syncNow(true); });
   try { OLD_KEYS.forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
   loadActive();
   await loadData();
+  natInit();
   scheduleRestNotify();
   // 지난번에 못 올린 변경이 있으면 바로 다시 시도 (GitHub 기록과 합쳐서 올림)
   if (store.hasPending() || syncState.loadFailed) setTimeout(function () { syncNow(true); }, 1500);

@@ -1,0 +1,18 @@
+{
+  "appId": "io.github.pkj999.exerciselog",
+  "appName": "운동일지",
+  "webDir": "www",
+  "server": {
+    "url": "https://pkj999.github.io/Exercise_Log/",
+    "errorPath": "offline.html"
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_rest",
+      "iconColor": "#1A68DB"
+    }
+  }
+}

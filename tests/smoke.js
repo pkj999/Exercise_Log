@@ -239,6 +239,7 @@ let BASE = '';
         assert(/^\d{4}-\d{2}-\d{2}$/.test(v.d), 'APP_BUILD_DATE 형식이 YYYY-MM-DD가 아님: ' + v.d);
         assert(v.text.includes('운동일지 ver.' + v.v + ' · ' + v.d), '설정 탭에 "운동일지 ver.' + v.v + ' · ' + v.d + '"가 없음');
         eq(await p.locator('[data-a="versions"]').count(), 0, 'GitHub 연결 없이 "예전 버전" 링크');
+        eq(await p.locator('[data-k="keepAwake"]').count(), 0, '브라우저에 앱 전용 설정이 보임');
       });
       await check('설정 > 앱 사용 도움말: 열리고 펼치기·닫기', async () => {
         await tab(p, 'settings');
@@ -346,6 +347,59 @@ let BASE = '';
       eq(await blk.locator('.goal-done').count(), 0, '횟수를 고쳤는데 달성 줄이 남음');
       await blk.locator('[data-bn]').fill('메인'); await p.waitForTimeout(150);
       eq(await hits(), '0000', '목표 범위를 지우면 표시도 사라짐');
+    });
+    await ctx.close();
+  }
+  if (FIX) {
+    // 안드로이드 앱(Capacitor) 흉내: 앱이 끼워 넣는 window.Capacitor 브리지를 가짜로 만들어 어떤 폰 기능을 부르는지 기록
+    const { ctx, p } = await newPage(browser, fixture, { label: '안드로이드' });
+    page = p;
+    await p.addInitScript(() => {
+      window.__nat = [];
+      window.Capacitor = { isNativePlatform: () => true, nativePromise: (pl, m, o) => {
+        window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
+        const r = { 'LocalNotifications.requestPermissions': { display: 'granted' }, 'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' },
+          'Filesystem.writeFile': { uri: 'file:///cache/backup.json' } }[pl + '.' + m];
+        return Promise.resolve(r || {});
+      } };
+    });
+    await p.reload(); await p.waitForTimeout(500);
+    const calls = (f) => p.evaluate((f) => window.__nat.filter((c) => (c[0] + '.' + c[1]).startsWith(f)), f);
+    const clear = () => p.evaluate(() => { window.__nat = []; });
+    await check('안드로이드 앱: 휴식 알림 켜기 → 권한 요청, 휴식 시작 → 폰 알람 예약, 건너뛰기 → 취소', async () => {
+      await tab(p, 'settings');
+      assert(await p.locator('[data-a="toggle"][data-k="keepAwake"]').count(), '"운동 중 화면 켜두기" 설정이 없음');
+      await p.click('[data-a="rest-notify"]'); await p.waitForTimeout(300);
+      assert((await calls('LocalNotifications.requestPermissions')).length, '알림 권한을 요청하지 않음');
+      eq(await p.evaluate(() => data.settings.restNotify), true, '알림 설정');
+      await p.evaluate(() => { data.settings.vibrate = true; save(); });
+      await tab(p, 'workout'); await clear();
+      await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(400);
+      assert((await calls('KeepAwake.keepAwake')).length, '운동 시작 때 화면 켜두기를 부르지 않음');
+      await p.locator('.page.in section.block').nth(0).locator('[data-e="check"]').nth(1).click(); await p.waitForTimeout(300);
+      assert((await calls('Haptics.impact')).length, '세트 체크 진동이 없음');
+      const sch = await calls('LocalNotifications.schedule');
+      assert(sch.length, '휴식 알람을 예약하지 않음');
+      const n = sch[sch.length - 1][2].notifications[0];
+      const restEnd = await p.evaluate(() => active.restEnd);
+      eq(new Date(n.schedule.at).getTime(), restEnd, '알람 시각 = 휴식 끝');
+      eq(n.channelId, 'rest', '알림 채널');
+      await clear();
+      await p.locator('.page.in [data-e="rest-skip"]').click(); await p.waitForTimeout(200);
+      assert((await calls('LocalNotifications.cancel')).length, '건너뛰면 알람을 취소하지 않음');
+    });
+    await check('안드로이드 앱: 운동을 마치면 화면 켜두기 해제, 백업은 공유 화면으로', async () => {
+      await clear();
+      await p.locator('.page.in [data-e="finish"]').click(); await p.waitForTimeout(300);
+      await p.locator('#sheet-box [data-c="1"]').click(); await p.waitForTimeout(800);
+      assert((await calls('KeepAwake.allowSleep')).length, '운동을 마쳐도 화면 켜두기가 그대로');
+      if (await p.evaluate(() => pages.length)) { await p.evaluate(() => closePage(pages.length)); await p.waitForTimeout(400); }   // 마친 뒤 열리는 기록 화면
+      await tab(p, 'settings'); await clear();
+      await p.click('[data-a="export"]'); await p.waitForTimeout(300);
+      const w = await calls('Filesystem.writeFile');
+      assert(w.length && JSON.parse(w[0][2].data).workouts, '백업 파일을 만들지 않음');
+      const sh = await calls('Share.share');
+      eq(sh.length && sh[0][2].files[0], 'file:///cache/backup.json', '공유 화면으로 넘긴 파일');
     });
     await ctx.close();
   }

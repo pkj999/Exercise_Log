@@ -27,3 +27,12 @@
   모두 점검한다.
 - 작업을 마치면 사용자에게 따로 묻지 않고 PR을 만들어 `main`에 머지까지 할 것
   (사용자 요청: "앞으론 그냥 알아서 머지해줘"). 작업 브랜치에 커밋·푸시 → PR 생성 → 머지 순서.
+- 안드로이드 앱(`app/`): Capacitor 껍데기 앱이 GitHub Pages의 웹앱(`https://pkj999.github.io/Exercise_Log/`)을
+  그대로 불러온다. 그래서 `index.html`만 고친 경우는 APK를 다시 만들 필요가 없다(앱을 다시 열면 반영).
+  - 폰 기능(휴식 알람·화면 켜두기·진동·백업 공유)은 `index.html`의 `isNative()`/`nat()`로 부른다. 브라우저에서는 아무것도 안 함.
+    이 부분을 고치면 `tests/smoke.js`의 가짜 `window.Capacitor` 점검도 함께 고칠 것.
+  - 플러그인 추가·아이콘·권한 등 `app/` 자체를 바꾸면 APK를 다시 만들어야 한다. 빌드는 비공개 저장소
+    `pkj999/2026_Exercise_Log_Data`의 Actions(`.github/workflows/android.yml`)가 하고, 결과는 그 저장소 Releases의
+    `android`에 올라간다. 다시 빌드하려면 그 저장소의 `android/build-request.txt`를 바꿔서 푸시.
+  - 서명 키(`android/release.keystore`)는 비공개 저장소에만 둔다. 공개 저장소에 절대 올리지 말 것.
+  - Capacitor CLI는 Node 24 이상이 필요: `npx -y node@24 node_modules/@capacitor/cli/bin/capacitor sync android`.
