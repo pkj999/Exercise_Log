@@ -350,6 +350,39 @@ let BASE = '';
     await ctx.close();
   }
   if (FIX) {
+    const { ctx, p } = await newPage(browser, fixture, { label: '키보드' });
+    page = p;
+    const row = (j) => p.locator('.page.in section.block').nth(0).locator('.set-row[data-s="' + j + '"]');
+    const set = (j) => p.evaluate((j) => { const s = active.exercises[0].sets[j]; return s.w + 'x' + s.r; }, j);
+    // 폰 키보드가 input 이벤트 없이 값을 넘기는 경우를 흉내: 칸에 글자만 넣고 이벤트는 보내지 않는다
+    const silent = async (j, k, v) => { const i = row(j).locator('[data-k="' + k + '"]'); await i.focus(); await i.evaluate((el, v) => { el.value = v; }, v); };
+    await check('키보드를 내릴 때 숫자가 되돌아가지 않음 (입력 이벤트 없이 값이 들어온 경우 포함)', async () => {
+      await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(400);
+      await silent(1, 'w', '65'); await p.mouse.click(5, 250); await p.waitForTimeout(150);
+      eq(await set(1), '65x12', '바깥을 눌러 키보드 내림');
+      await silent(1, 'r', '9'); await row(1).locator('[data-e="check"]').click(); await p.waitForTimeout(200);
+      eq(await set(1), '65x9', '바로 체크');
+      await silent(1, 'w', '67.5');
+      await row(1).locator('[data-e="set-type"]').click(); await p.waitForTimeout(200);
+      await p.locator('#sheet-box .sheet-item', { hasText: '세트 메모' }).click(); await p.waitForTimeout(250);
+      await p.fill('#sm-text', '메모'); await p.click('#sheet-box [data-c="1"]'); await p.waitForTimeout(250);
+      eq(await set(1), '67.5x9', '세트 메모 저장 뒤 데이터');
+      eq(await row(1).locator('[data-k="w"]').inputValue(), '67.5', '세트 메모 저장 뒤 화면');
+      eq(JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-active'))).exercises[0].sets[1].w, 67.5, '저장본');
+    });
+    await check('세트 숫자 해석: 쉼표 소수점·범위 초과·숫자 아님', async () => {
+      const typeIn = async (j, k, v) => { const i = row(j).locator('[data-k="' + k + '"]'); await i.click(); await i.selectText(); await p.keyboard.press('Backspace'); if (v) await p.keyboard.type(v); await p.mouse.click(5, 250); await p.waitForTimeout(150); };
+      await typeIn(2, 'w', '62,5'); eq(await set(2), '62.5x12', '62,5');
+      eq(await row(2).locator('[data-k="w"]').inputValue(), '62.5', '62,5 화면');
+      await typeIn(2, 'w', '999'); eq(await set(2), '500x12', '999 → 상한');
+      assert((await p.locator('#toast').innerText()).includes('500kg'), '상한 안내가 없음');
+      await typeIn(2, 'r', '1o'); eq(await set(2), '500x1', '숫자 아닌 글자는 무시하고 마지막으로 읽힌 값(1) 유지');
+      eq(await row(2).locator('[data-k="r"]').inputValue(), '1', '숫자 아님 → 저장된 값으로 표시');
+      await typeIn(2, 'w', ''); eq(await set(2), 'undefinedx1', '비우면 지움');
+    });
+    await ctx.close();
+  }
+  if (FIX) {
     const { ctx, p } = await newPage(browser, fixture, { label: '두 창' });
     page = p;
     const p2 = await ctx.newPage();

@@ -544,8 +544,8 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 27;
-var APP_BUILD_DATE = '2026-12-17';
+var APP_VERSION = 28;
+var APP_BUILD_DATE = '2026-12-18';
 
 var STORAGE_KEY = 'exercise-log-v1';
 var ACTIVE_KEY = 'exercise-log-active';
@@ -1947,7 +1947,7 @@ function blockHtml(b, i, ed) {
       '<button class="set-badge t-' + s.t + '" data-e="set-type">' + badge + '</button>' +
       '<button class="prev" data-e="fill-prev"' + (p ? '' : ' disabled') + '>' + (s.pr ? icon('trophy', 13) : '') + esc(fmtSetShort(p, type)) + '</button>' +
       cols.map(function (c) {
-        return '<input class="set-input" data-k="' + c.k + '" type="number" inputmode="' + c.im + '" step="any" min="0" value="' + valOf(s, c.k) + '" placeholder="' + (p ? valOf(p, c.k) : '') + '">';
+        return '<input class="set-input" data-k="' + c.k + '" type="text" inputmode="' + c.im + '" autocomplete="off" enterkeyhint="done" value="' + valOf(s, c.k) + '" placeholder="' + (p ? valOf(p, c.k) : '') + '">';
       }).join('') +
       (live ? '<button class="check' + (s.done ? ' on' : '') + '" data-e="check" aria-label="세트 완료">' + icon('check', 16) + '</button>' : '') +
       '</div>' + (s.m ? '<button class="set-memo" data-s="' + j + '" data-e="set-memo">' + icon('note', 12) + esc(s.m) + '</button>' : '');
@@ -2019,26 +2019,40 @@ function bindEditor(el, ed, page) {
       ctx(t).b.note = t.value;
       refreshLiveGoal(t.closest('.block'), ctx(t).b, ed);
     } else if (t.hasAttribute('data-k')) {
-      var c = ctx(t), s = c.b.sets[c.j], k = t.getAttribute('data-k');
-      var v = num(t.value);
-      if (v != null && v > SET_LIMITS[k]) v = SET_LIMITS[k];
-      setVal(s, k, v != null && v >= 0 ? v : null);
-      if (s.done) refreshLiveGoal(t.closest('.block'), c.b, ed);
+      if (!commitSetInput(t, false)) return;
     } else return;
     changed();
   });
-  // 입력칸을 벗어나면 실제 저장된 값으로 다시 표시 — 음수·범위 밖 값이 화면에만 남아 있지 않게
-  el.addEventListener('change', function (e) {
-    var t = e.target, k = t.getAttribute('data-k');
-    if (!k) return;
-    var c = ctx(t), s = c.b.sets[c.j];
-    var shown = num(t.value), stored = valOf(s, k);
-    if (String(stored) !== String(t.value)) {
-      t.value = stored;
-      if (shown != null && shown > SET_LIMITS[k]) toast(SET_LIMIT_MSG[k]);
-      else if (shown != null && shown < 0) toast('0 이상의 값을 입력하세요');
+  // 세트 입력칸의 보이는 글자를 그대로 읽어 저장한다. final(칸을 벗어날 때)이면 저장된 값으로 표시를 맞춘다.
+  // 예전에는 칸을 벗어날 때 '저장된 값'으로 화면을 덮었는데, 폰 키보드(특히 한글 키보드)가 숫자를 input 이벤트 없이
+  // 늦게 넘기면 저장값이 옛 값이라 키보드를 내리는 순간 숫자가 되돌아갔다(어떤 칸은 되고 어떤 칸은 안 되던 이유).
+  // 숫자 칸(type=number)은 '62,5'·'62.' 같은 글자를 빈 값으로 넘기거나 쉼표를 버려서, 글자 칸으로 받아 직접 해석한다.
+  function commitSetInput(t, final) {
+    var c = ctx(t), s = c.b && c.b.sets[c.j], k = t.getAttribute('data-k');
+    if (!s || !k) return false;
+    var raw = String(t.value).trim().replace(/,/g, '.'), nv;
+    if (raw === '') nv = null;
+    else if (/^\d*\.?\d*$/.test(raw) && raw !== '.') nv = Number(raw);
+    else {   // 숫자로 읽을 수 없음 — 입력 중이면 그대로 두고, 칸을 벗어날 때만 되돌리며 알려준다
+      if (final) { t.value = valOf(s, k); toast(/-/.test(raw) ? '0 이상의 값을 입력하세요' : '숫자만 입력할 수 있어요'); }
+      return false;
     }
-  });
+    if (nv != null && nv > SET_LIMITS[k]) { nv = SET_LIMITS[k]; if (final) toast(SET_LIMIT_MSG[k]); }
+    var before = String(valOf(s, k));
+    setVal(s, k, nv);
+    var after = String(valOf(s, k));
+    if (final && after !== String(t.value)) t.value = after;
+    if (after === before) return false;
+    if (s.done) refreshLiveGoal(t.closest('.block'), c.b, ed);
+    return true;
+  }
+  function commitFinal(e) {
+    var t = e.target;
+    if (t.hasAttribute && t.hasAttribute('data-k') && commitSetInput(t, true)) changed();
+  }
+  el.addEventListener('change', commitFinal);
+  el.addEventListener('focusout', commitFinal);   // 키보드를 내리거나 다른 곳을 누를 때 (change가 안 오는 키보드 대비)
+  el.addEventListener('compositionend', function (e) { if (e.target.hasAttribute && e.target.hasAttribute('data-k') && commitSetInput(e.target, false)) changed(); });
 
   // 세트 줄을 왼쪽으로 밀어서 삭제 (줄 너비의 35% 넘게 밀면 삭제, 토스트에서 되돌리기)
   var sw = null;
