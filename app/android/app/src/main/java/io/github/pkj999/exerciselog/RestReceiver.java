@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import androidx.core.app.NotificationCompat;
@@ -29,7 +30,7 @@ public class RestReceiver extends BroadcastReceiver {
     static final int ID_END = 7001;
     static final int ID_TIMER = 7002;
     static final String CH_TIMER = "rest_timer";
-    static final String CH_END = "rest_end";
+    static final String CH_END = "rest_end";   // 예전(ver.31) 채널 — 소리 종류별 채널로 바뀌며 지운다
 
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("rest_timer", Context.MODE_PRIVATE);
@@ -49,19 +50,54 @@ public class RestReceiver extends BroadcastReceiver {
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
-        if (nm.getNotificationChannel(CH_END) == null) {
-            NotificationChannel ch = new NotificationChannel(CH_END, "휴식 끝 알람", NotificationManager.IMPORTANCE_HIGH);
-            ch.setDescription("휴식이 끝나면 소리와 진동으로 알려줘요");
-            ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                new AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-                    .build());
+        String endId = endChannelId(c);
+        if (nm.getNotificationChannel(endId) == null) {
+            String kind = soundKind(c);
+            NotificationChannel ch = new NotificationChannel(endId, "휴식 끝 알람", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("휴식이 끝나면 알려줘요 (소리는 앱 설정에서 고를 수 있어요)");
+            Uri uri = soundUri(c);
+            if (uri == null) ch.setSound(null, null);
+            else ch.setSound(uri, soundAttrs(kind));
             ch.enableVibration(true);
             ch.setVibrationPattern(new long[] { 0, 300, 150, 300 });
             ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            ch.setBypassDnd(false);
             nm.createNotificationChannel(ch);
         }
+        // 소리를 바꾸면 채널을 새로 만든다(안드로이드는 만든 채널의 소리를 앱이 못 바꿈) — 예전 채널은 지운다
+        for (NotificationChannel old : nm.getNotificationChannels()) {
+            String id = old.getId();
+            if (id.startsWith(CH_END) && !id.equals(endId)) nm.deleteNotificationChannel(id);
+        }
+    }
+
+    // ---- 휴식 끝 소리 설정: default(기본 알림음) · alarm(알람음, 무음 모드에서도) · custom(폰에서 고른 소리) · vibrate(진동만)
+    static String soundKind(Context c) {
+        return prefs(c).getString("soundKind", "default");
+    }
+
+    static Uri soundUri(Context c) {
+        String kind = soundKind(c);
+        if ("vibrate".equals(kind)) return null;
+        if ("alarm".equals(kind)) return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if ("custom".equals(kind)) {
+            String u = prefs(c).getString("soundUri", null);
+            if (u != null) return Uri.parse(u);
+        }
+        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+    }
+
+    static AudioAttributes soundAttrs(String kind) {
+        return new AudioAttributes.Builder()
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setUsage("alarm".equals(kind) ? AudioAttributes.USAGE_ALARM : AudioAttributes.USAGE_NOTIFICATION_EVENT)
+            .build();
+    }
+
+    static String endChannelId(Context c) {
+        String kind = soundKind(c);
+        String u = "custom".equals(kind) ? prefs(c).getString("soundUri", "") : "";
+        return CH_END + "_" + kind + (u.isEmpty() ? "" : "_" + Integer.toHexString(u.hashCode()));
     }
 
     static PendingIntent broadcast(Context c, String action) {
@@ -154,7 +190,7 @@ public class RestReceiver extends BroadcastReceiver {
             if (end == 0) return;
             clear(c, false);
             ensureChannels(c);
-            NotificationCompat.Builder b = new NotificationCompat.Builder(c, CH_END)
+            NotificationCompat.Builder b = new NotificationCompat.Builder(c, endChannelId(c))
                 .setSmallIcon(R.drawable.ic_stat_rest)
                 .setColor(0xFF1A68DB)
                 .setContentTitle("휴식 끝!")
@@ -165,8 +201,11 @@ public class RestReceiver extends BroadcastReceiver {
                 .setAutoCancel(true);
             PendingIntent open = openApp(c);
             if (open != null) b.setContentIntent(open);
+            Notification n = b.build();
+            // '끌 때까지 계속 울리기': 알림을 누르거나 지우거나 앱으로 돌아올 때까지 소리를 되풀이
+            if (p.getBoolean("insistent", false)) n.flags |= Notification.FLAG_INSISTENT;
             try {
-                nm(c).notify(ID_END, b.build());
+                nm(c).notify(ID_END, n);
             } catch (SecurityException e) {
                 // 알림 권한 없음
             }
