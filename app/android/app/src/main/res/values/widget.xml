@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg">#FFFFFF</color>
+    <color name="widget_text">#191F28</color>
+    <color name="widget_muted">#6B7684</color>
+    <string name="widget_desc">이번 주 운동 횟수와 마지막 운동, 바로 시작 버튼</string>
+</resources>

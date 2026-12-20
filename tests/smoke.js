@@ -443,6 +443,91 @@ let BASE = '';
     await ctx.close();
   }
   if (FIX) {
+    // 새 앱(v3): 휴식 끝 소리 고르기 · 홈 화면 위젯/바로가기 · 위젯에서 열기(딥링크) · 자동 백업
+    const { ctx, p } = await newPage(browser, fixture, { label: '안드로이드-v3' });
+    page = p;
+    const rid0 = fixture.routines[0].id;
+    await p.addInitScript((rid) => {
+      window.__nat = []; window.__natL = {};
+      window.__natR = { 'RestTimer.state': { v: 3, actAt: 0 }, 'RestTimer.getSound': { kind: 'default', insistent: false, title: '' },
+        'LocalNotifications.checkPermissions': { display: 'granted' }, 'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' },
+        'App.getLaunchUrl': { url: 'exerciselog://start?r=' + rid } };
+      window.Capacitor = { isNativePlatform: () => true, addListener: (pl, ev, cb) => { window.__natL[pl + '.' + ev] = cb; }, nativePromise: (pl, m, o) => {
+        window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
+        const k = pl + '.' + m;
+        if (k === 'RestTimer.setSound') { const cur = window.__natR['RestTimer.getSound']; window.__natR['RestTimer.getSound'] = Object.assign({}, cur, o.kind ? { kind: o.kind } : {}, o.insistent != null ? { insistent: o.insistent } : {}); return Promise.resolve(window.__natR['RestTimer.getSound']); }
+        return Promise.resolve(window.__natR[k] || {});
+      } };
+    }, rid0);
+    await p.reload(); await p.waitForTimeout(800);
+    const calls = (f) => p.evaluate((f) => window.__nat.filter((c) => (c[0] + '.' + c[1]) === f), f);
+    await check('안드로이드 앱 v3: 위젯·바로가기로 열면 그 루틴을 바로 시작 (새로고침해도 다시 안 함)', async () => {
+      eq(await p.evaluate(() => active && active.routineId), rid0, '처음 켤 때 받은 주소의 루틴으로 시작');
+      eq(await p.locator('.page.in').count(), 1, '운동 화면이 열림');
+      await p.reload(); await p.waitForTimeout(800);
+      eq(await p.locator('.page.in').count(), 0, '새로고침했는데 또 열림');
+      // 앱이 떠 있을 때 바로가기 → 이어하기
+      await p.evaluate(() => window.__natL['App.appUrlOpen']({ url: 'exerciselog://resume' })); await p.waitForTimeout(500);
+      eq(await p.locator('.page.in').count(), 1, '이어하기 주소로 운동 화면이 안 열림');
+    });
+    await check('안드로이드 앱 v3: 위젯 내용과 바로가기를 지금 상태로 (진행 중이면 이어하기)', async () => {
+      await p.evaluate(() => { window.__nat = []; natHomeSent = ''; window.__natL['App.pause'](); }); await p.waitForTimeout(200);
+      const u = await calls('Home.update');
+      assert(u.length, '위젯 내용을 넘기지 않음');
+      assert(/이어하기/.test(u[0][2].btn) && u[0][2].url === 'exerciselog://resume', '진행 중인데 이어하기 버튼이 아님: ' + u[0][2].btn);
+      assert(u[0][2].recent.length >= 1 && u[0][2].lastAt > 0, '최근 운동 시각이 없음');
+      const sc = await calls('Home.shortcuts');
+      assert(sc.length && sc[0][2].items.length >= 2 && sc[0][2].items.length <= 4, '바로가기 개수');
+      eq(sc[0][2].items[0].url, 'exerciselog://resume', '첫 바로가기 = 이어하기');
+      // 운동을 버리면 위젯 버튼은 다음 차례 루틴 시작으로
+      await p.evaluate(() => { closePage(pages.length); });
+      await p.waitForTimeout(400);
+      await p.evaluate(() => { active = null; saveActive(); window.__nat = []; natLeave(); }); await p.waitForTimeout(200);
+      const u2 = await calls('Home.update');
+      const nr = await p.evaluate(() => nextRoutine().id);
+      eq(u2.length && u2[0][2].url, 'exerciselog://start?r=' + encodeURIComponent(nr), '다음 차례 루틴 시작 주소');
+    });
+    await check('안드로이드 앱 v3: 휴식 끝 소리 고르기 → 바꾼 뒤 들려줌, 계속 울리기 켜기', async () => {
+      await tab(p, 'settings');
+      assert(await p.locator('[data-a="rest-sound"]').count(), '휴식 끝 소리 설정이 없음');
+      assert((await p.locator('[data-a="rest-sound"]').locator('xpath=..').innerText()).includes('기본 알림음'), '지금 소리 이름이 안 보임');
+      await p.evaluate(() => { window.__nat = []; });
+      await p.click('[data-a="rest-sound"]'); await p.waitForTimeout(250);
+      await p.locator('#sheet-box .sheet-item', { hasText: '알람음' }).click(); await p.waitForTimeout(300);
+      const ss = await calls('RestTimer.setSound');
+      eq(ss.length && ss[0][2].kind, 'alarm', '알람음으로 바꾸기');
+      assert((await calls('RestTimer.previewSound')).length, '바꾼 소리를 들려주지 않음');
+      assert((await p.locator('[data-a="rest-sound"]').locator('xpath=..').innerText()).includes('알람음'), '바꾼 소리 이름이 안 보임');
+      await p.click('[data-a="rest-insist"]'); await p.waitForTimeout(250);
+      eq((await calls('RestTimer.setSound')).pop()[2].insistent, true, '계속 울리기');
+      assert(await p.locator('[data-a="rest-insist"].on').count(), '계속 울리기 스위치가 안 켜짐');
+    });
+    await check('안드로이드 앱 v3: 못 올린 변경은 앱을 나갈 때 자동 백업에 맡기고, 폰이 올렸으면 다시 올리지 않음', async () => {
+      await p.evaluate(() => {
+        localStorage.setItem('wt-github-cfg', JSON.stringify({ owner: 'o', repo: 'r', branch: 'main', token: 'tok' }));
+        localStorage.setItem('el-github-cache', JSON.stringify(data)); localStorage.setItem('el-github-pending', '1');
+        window.__nat = []; natLeave();
+      });
+      const q = await calls('Backup.queue');
+      assert(q.length, '자동 백업을 예약하지 않음');
+      eq([q[0][2].owner, q[0][2].repo, q[0][2].token, q[0][2].path].join(), 'o,r,tok,data/exercise-log.json', '올릴 곳');
+      eq(q[0][2].content, await p.evaluate(() => localStorage.getItem('el-github-cache')), '올릴 내용 = 못 올린 로컬 사본');
+      // 폰이 대신 올린 뒤 앱으로 돌아옴
+      await p.evaluate((id) => { window.__natR['Backup.state'] = { pending: false, doneId: id, doneSha: 'newsha', doneAt: Date.now() }; }, q[0][2].id);
+      await p.evaluate(() => natBackupCheck()); await p.waitForTimeout(100);
+      eq(await p.evaluate(() => store.hasPending()), false, '폰이 올렸는데 아직 못 올린 것으로 남음');
+      eq(await p.evaluate(() => localStorage.getItem('el-bg-backup')), null, '백업 표시가 안 지워짐');
+      // 올린 뒤 내용이 또 바뀌었으면(해시 다름) 받아들이지 않는다
+      await p.evaluate(() => { localStorage.setItem('el-github-pending', '1'); window.__nat = []; natLeave(); });
+      const q2 = (await calls('Backup.queue'))[0][2];
+      await p.evaluate((id) => { window.__natR['Backup.state'] = { pending: false, doneId: id, doneSha: 's2' }; localStorage.setItem('el-github-cache', localStorage.getItem('el-github-cache') + ' '); }, q2.id);
+      await p.evaluate(() => natBackupCheck()); await p.waitForTimeout(100);
+      eq(await p.evaluate(() => store.hasPending()), true, '내용이 바뀌었는데 올라간 것으로 처리함');
+      await p.evaluate(() => { localStorage.removeItem('wt-github-cfg'); localStorage.removeItem('el-github-pending'); });
+    });
+    await ctx.close();
+  }
+  if (FIX) {
     const fx = JSON.parse(JSON.stringify(fixture)); fx.settings.restNotify = true; fx.settings.sound = true;
     const { ctx, p } = await newPage(browser, fx, { label: '안드로이드-권한' });
     page = p;
@@ -660,7 +745,10 @@ let BASE = '';
       await tab(p, 'history');
       await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(150);
       // 요일에 따라 이번 주 세트가 0인 부위가 있으므로, 세트가 있는 첫 부위를 고른다
-      const mi = await p.evaluate(() => Array.from(document.querySelectorAll('[data-a="ms-row"]')).findIndex((b) => !/ 0세트/.test(b.getAttribute('aria-label'))));
+      const firstMs = () => p.evaluate(() => Array.from(document.querySelectorAll('[data-a="ms-row"]')).findIndex((b) => !/ 0세트/.test(b.getAttribute('aria-label'))));
+      let mi = await firstMs();
+      // 월요일 이른 시각처럼 이번 주에 아직 기록이 없으면 지난주로 넘겨서 본다
+      if (mi < 0) { await p.evaluate(() => moveWeek(-1)); await p.waitForTimeout(200); mi = await firstMs(); }
       assert(mi >= 0, '이번 주 세트가 있는 부위가 없음');
       const btn = p.locator('[data-a="ms-row"]').nth(mi);
       await btn.click(); await p.waitForTimeout(250);
@@ -673,6 +761,7 @@ let BASE = '';
       await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
     });
     await check('운동 기록 상세 요약 카드는 2×2', async () => {
+      if (!(await p.locator('[data-a="open-workout"]').count())) { await p.evaluate(() => moveWeek(-1)); await p.waitForTimeout(200); }
       await p.locator('[data-a="open-workout"]').first().click(); await p.waitForTimeout(300);
       eq(await p.locator('.page.in .stat-grid.two').count(), 1, 'stat-grid two');
       await p.evaluate(() => closePage()); await p.waitForTimeout(300);
