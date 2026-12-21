@@ -37,6 +37,8 @@
   - 휴식 끝 소리 고르기(`RestTimer.getSound/setSound/previewSound`, `natV3`)·홈 화면 위젯(`SummaryWidget`)·
     아이콘 길게 누르기 바로가기(`HomePlugin`, 주소 `exerciselog://start?r=루틴|resume|open`)·자동 백업(`BackupPlugin`/`BackupJob`:
     못 올린 변경을 sha가 맞을 때만 대신 PUT)도 네이티브 코드다. 웹 쪽 진입점은 `natHomeUpdate`·`natOpenUrl`·`natLeave`·`natBackupCheck`.
+  - 주의: 휴식이 끝났을 때 웹 쪽에서 `RestTimer.stop`을 부르면 방금 울린 알람이 지워진다(앱 화면 코드는 화면이 꺼져도 돈다).
+    끝난 알람은 사용자가 앱을 만지거나 돌아왔을 때 `natAck`로만 내린다. 앱의 '휴식 끝 폰 알림' 켜짐은 폰에만 저장(`restNotifyOn`).
   - 플러그인 추가·아이콘·권한 등 `app/` 자체를 바꾸면 APK를 다시 만들어야 한다. 빌드는 비공개 저장소
     `pkj999/2026_Exercise_Log_Data`의 Actions(`.github/workflows/android.yml`)가 하고, 결과는 그 저장소 Releases의
     `android`에 올라간다. 다시 빌드하려면 그 저장소의 `android/build-request.txt`를 바꿔서 푸시.
