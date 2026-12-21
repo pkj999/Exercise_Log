@@ -406,12 +406,32 @@ let BASE = '';
       await clear();
       await p.locator('.page.in [data-e="rest-skip"]').click(); await p.waitForTimeout(200);
       assert((await calls('RestTimer.stop')).length, '건너뛰면 폰 알람·상단 타이머를 내리지 않음');
-      // 화면을 보고 있는 채로 휴식이 끝나면: 폰 알람은 거두고 앱이 직접 소리·진동
+      // 휴식이 끝나도 앱이 폰 알람을 지우지 않는다 — 예전엔 화면 코드가 끝나자마자 지워서 알람이 안 오는 것처럼 보였다(실제 기기)
       await p.evaluate(() => { data.settings.sound = true; window.__beeps = 0; window.beep = () => { window.__beeps++; }; active.restTotal = 2; active.restEnd = Date.now() + 1800; saveActive(); scheduleRestNotify(); });
       await clear(); await p.waitForTimeout(2600);
-      assert((await calls('RestTimer.stop')).length, '끝나기 직전 폰 알람을 거두지 않음');
-      eq(await p.evaluate(() => window.__beeps), 1, '화면을 보고 있으면 앱이 직접 소리');
-      assert((await calls('Haptics.vibrate')).length, '화면을 보고 있으면 앱이 직접 진동');
+      eq((await calls('RestTimer.stop')).length, 0, '휴식이 끝나자마자 폰 알람을 지움');
+      eq(await p.evaluate(() => window.__beeps), 0, '폰 알람이 울리는데 앱 소리까지 겹침');
+      // 앱을 만지면(=확인) 그때 알림을 내린다
+      await p.mouse.click(200, 120); await p.waitForTimeout(200);
+      eq((await calls('RestTimer.stop')).length, 1, '앱을 만졌는데 끝난 알람을 안 내림');
+      await p.mouse.click(200, 120); await p.waitForTimeout(200);
+      eq((await calls('RestTimer.stop')).length, 1, '한 번 확인한 뒤에도 또 내림');
+      // 확인 전에 새 휴식이 시작됐으면 그 알람은 지우지 않는다
+      await p.evaluate(() => { natEndPending = true; active.restTotal = 60; active.restEnd = Date.now() + 60000; saveActive(); scheduleRestNotify(); });
+      await clear(); await p.mouse.click(200, 120); await p.waitForTimeout(200);
+      eq((await calls('RestTimer.stop')).length, 0, '새 휴식의 알람을 지움');
+      await p.evaluate(() => stopRest());
+    });
+    await check('안드로이드 앱: 알람 시험 버튼 → 5초 뒤 실제 알람 예약', async () => {
+      await p.evaluate(() => { if (pages.length) closePage(pages.length); }); await p.waitForTimeout(400);
+      await tab(p, 'settings'); await clear();
+      await p.click('[data-a="rest-test"]'); await p.waitForTimeout(200);
+      const t = (await calls('RestTimer.start')).pop();
+      assert(t && t[2].alarm === true, '시험 알람을 예약하지 않음');
+      const sec = (t[2].end - Date.now()) / 1000;
+      assert(sec > 3 && sec <= 5, '5초 뒤가 아님: ' + sec);
+      await tab(p, 'workout');
+      await p.evaluate(() => openEditor('live')); await p.waitForTimeout(400);   // 다음 점검은 진행 중인 운동 화면에서
     });
     await check('안드로이드 앱: 운동을 마치면 화면 켜두기 해제, 백업은 공유 화면으로', async () => {
       await clear();
