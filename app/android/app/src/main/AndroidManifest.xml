@@ -41,8 +41,26 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
         <receiver android:name=".RestReceiver" android:exported="false" />
+        <receiver android:name=".WorkoutReceiver" android:exported="false" />
+        <!-- 운동하는 동안 상단 알림(세트 완료·휴식 조정)과 제시각 휴식 끝 소리를 맡는 서비스 -->
+        <service android:name=".WorkoutService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="운동 중 세트·휴식 타이머: 사용자가 시작한 운동이 끝날 때까지 남은 휴식 시간을 보여주고 제시각에 알린다" />
+        </service>
         <service android:name=".BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
-        <receiver android:name=".SummaryWidget" android:exported="false" android:label="운동 요약">
+        <receiver android:name=".QuickStartWidget" android:exported="false" android:label="빠른 시작">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_widget_info" />
+        </receiver>
+        <receiver android:name=".CalendarWidget" android:exported="false" android:label="운동 달력">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/calendar_widget_info" />
+        </receiver>
+        <receiver android:name=".SummaryWidget" android:exported="false" android:label="이번 주">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -58,4 +76,8 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>

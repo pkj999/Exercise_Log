@@ -3,5 +3,11 @@
     <color name="widget_bg">#FFFFFF</color>
     <color name="widget_text">#191F28</color>
     <color name="widget_muted">#6B7684</color>
-    <string name="widget_desc">이번 주 운동 횟수와 마지막 운동, 바로 시작 버튼</string>
+    <color name="widget_accent">#2E7AF5</color>
+    <color name="widget_tint">#E8F1FE</color>
+    <color name="widget_dot_off">#EEF0F3</color>
+    <color name="widget_btn2">#F2F4F6</color>
+    <string name="widget_desc">이번 주 운동한 날·목표·연속 주, 다음 루틴 시작 (운동 중에는 세트 완료·휴식 버튼)</string>
+    <string name="widget_quick_desc">루틴 목록에서 바로 시작 — 다음 차례 루틴 표시</string>
+    <string name="widget_cal_desc">최근 16주 운동한 날을 달력 칸으로</string>
 </resources>

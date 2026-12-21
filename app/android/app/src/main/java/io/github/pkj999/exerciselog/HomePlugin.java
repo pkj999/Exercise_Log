@@ -17,7 +17,7 @@ import org.json.JSONObject;
 
 /**
  * 홈 화면 위젯 내용과 앱 아이콘 길게 누르기 메뉴(바로가기)를 웹 화면에서 채운다.
- * update({recent:[시작 시각…], lastAt, lastName, goal, btn, url}) / shortcuts({items:[{id, label, url}]})
+ * update({recent:[시작 시각…], lastAt, lastName, goal, btn, url, days:'yyyymmdd:분:횟수,…', routines:[{id,name,last,n,next}], weekGoal, streak}) / shortcuts({items:[{id, label, url}]})
  */
 @CapacitorPlugin(name = "Home")
 public class HomePlugin extends Plugin {
@@ -42,6 +42,10 @@ public class HomePlugin extends Plugin {
             .putString("goal", call.getString("goal", ""))
             .putString("btn", call.getString("btn", "▶ 운동 시작"))
             .putString("url", call.getString("url", "exerciselog://open"))
+            .putString("days", call.getString("days", ""))
+            .putString("routines", call.getArray("routines") != null ? call.getArray("routines").toString() : "[]")
+            .putInt("weekGoal", call.getInt("weekGoal", 0))
+            .putInt("streak", call.getInt("streak", 0))
             .apply();
         SummaryWidget.refresh(c);
         call.resolve();

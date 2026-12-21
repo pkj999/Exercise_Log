@@ -37,6 +37,14 @@
   - 휴식 끝 소리 고르기(`RestTimer.getSound/setSound/previewSound`, `natV3`)·홈 화면 위젯(`SummaryWidget`)·
     아이콘 길게 누르기 바로가기(`HomePlugin`, 주소 `exerciselog://start?r=루틴|resume|open`)·자동 백업(`BackupPlugin`/`BackupJob`:
     못 올린 변경을 sha가 맞을 때만 대신 PUT)도 네이티브 코드다. 웹 쪽 진입점은 `natHomeUpdate`·`natOpenUrl`·`natLeave`·`natBackupCheck`.
+  - ver.35~(APK `RestTimer.state` v:4, `natV4`): 운동하는 동안은 `Workout` 플러그인(`WorkoutCore`·`WorkoutService` 포그라운드 서비스·
+    `WorkoutReceiver`·`AlarmPlayer`)이 맡는다. 웹은 `natWorkoutSync()`(saveActive 때마다)로 `{start,title,end,total,plan,alarm,ongoing,seen}`을 넘기고,
+    상단 알림·위젯의 [세트 완료]/[−15초]/[+15초]/[건너뛰기]/[30초 더 쉬기]는 폰이 바로 처리해 큐(q)와 seq에 남긴다 → 웹은 `natWorkoutApply`로 반영
+    (`markSetDone` 공용). 웹이 seq를 보기 전(`seen < seq`)에 보낸 update는 휴식·세트 목록을 덮어쓰지 않는다. 휴식 끝 소리는 서비스 타이머(+wakelock)와
+    알람 시계 중 먼저 온 쪽이 `AlarmPlayer`로 직접 낸다(채널 `rest_alert`는 소리 없음). 위젯은 `SummaryWidget`(이번 주/운동 중 리모컨)·
+    `QuickStartWidget`·`CalendarWidget` 3종, 데이터는 `Home.update`의 `days`·`routines`·`weekGoal`·`streak`.
+  - 로컬에서 자바 문법·타입 점검: Android SDK가 막혀 있어도 Robolectric `android-all` jar(Maven Central)와 Capacitor·AndroidX 가짜 클래스로
+    `javac` 할 수 있다(AndroidX는 maven.google.com이 막혀 새 코드는 프레임워크 `Notification.Builder`를 씀). 최종 확인은 CI 빌드.
   - 주의: 휴식이 끝났을 때 웹 쪽에서 `RestTimer.stop`을 부르면 방금 울린 알람이 지워진다(앱 화면 코드는 화면이 꺼져도 돈다).
     끝난 알람은 사용자가 앱을 만지거나 돌아왔을 때 `natAck`로만 내린다. 앱의 '휴식 끝 폰 알림' 켜짐은 폰에만 저장(`restNotifyOn`).
   - 플러그인 추가·아이콘·권한 등 `app/` 자체를 바꾸면 APK를 다시 만들어야 한다. 빌드는 비공개 저장소

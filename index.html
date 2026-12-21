@@ -191,6 +191,15 @@ svg { flex-shrink: 0; }
 .streak { display: inline-flex; align-items: center; gap: 3px; padding: 3px 9px 3px 7px; margin-right: 8px; border-radius: 999px; background: var(--gold-soft); color: var(--warm); font-size: 12.5px; font-weight: 750; vertical-align: 1px; white-space: nowrap; }
 .streak.wait { background: var(--card-2); color: var(--muted); }
 .sec-head .streak { margin-right: 0; }
+.wk-goal { padding: 12px 14px; margin-bottom: 12px; }
+.wk-goal .wg-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.wk-goal .wg-head b { font-size: 15px; }
+.wk-goal .wg-head small { color: var(--muted); font-size: 12.5px; }
+.wk-goal.met .wg-head b { color: var(--accent-fill); }
+.wg-days { display: flex; justify-content: space-between; }
+.wg-days span { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: var(--muted); background: var(--card-2); }
+.wg-days span.on { background: var(--accent-fill); color: var(--on-accent); font-weight: 700; }
+.wg-days span.today { box-shadow: inset 0 0 0 2px var(--accent-fill); color: var(--accent-fill); font-weight: 700; }
 .streak-hint { margin: -6px 2px 10px; }
 .hist-sum { font-size: 13px; color: var(--muted); margin: -4px 2px 10px; font-variant-numeric: tabular-nums; }
 .seg.sm { padding: 2px; } .seg.sm button { padding: 4px 11px; min-height: 32px; font-size: 12px; }
@@ -309,8 +318,8 @@ svg { flex-shrink: 0; }
 .pr { color: var(--gold) !important; font-weight: 700; display: inline-flex; align-items: center; gap: 3px; font-size: 13px; }
 .wk-lines { border-top: 1px solid var(--line); padding-top: 8px; }
 .wk-line { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; padding: 2px 0; }
-.wk-line span:first-child { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: keep-all; overflow-wrap: anywhere; }
-.wk-line span:last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.wk-line > span:first-child { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: keep-all; overflow-wrap: anywhere; }
+.wk-line > span:last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
 /* ---------- 상세 / 페이지 ---------- */
 #pages .page { position: fixed; inset: 0; z-index: 20; background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch; transform: translateX(100%); transition: transform .22s ease; overscroll-behavior: contain; }
@@ -544,7 +553,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 34;
+var APP_VERSION = 35;
 var APP_BUILD_DATE = '2026-12-21';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -577,7 +586,7 @@ function emptyData() {
   MUSCLES.forEach(function (m) { targets[m] = DEFAULT_SET_TARGETS[m] || 0; });
   return {
     v: 1, exercises: [], routines: [], workouts: [], deleted: {},
-    settings: { rest: 90, sound: true, vibrate: true, theme: 'auto', prefillPrev: true, gymMoves: [], setTargets: targets, restNotify: false, keepAwake: true }
+    settings: { rest: 90, sound: true, vibrate: true, theme: 'auto', prefillPrev: true, gymMoves: [], setTargets: targets, restNotify: false, keepAwake: true, weekGoal: 0 }
   };
 }
 
@@ -980,6 +989,7 @@ function normalize(o) {
   d.settings.prefillPrev = s.prefillPrev !== false;
   d.settings.restNotify = !!s.restNotify;
   d.settings.keepAwake = s.keepAwake !== false;
+  d.settings.weekGoal = num(s.weekGoal) != null ? Math.max(0, Math.min(7, Math.round(num(s.weekGoal)))) : 0;
   d.settings.setTargets = {};
   MUSCLES.forEach(function (m) {
     var v = s.setTargets && num(s.setTargets[m]);
@@ -1749,6 +1759,7 @@ function saveActive() {
     if (active) localStorage.setItem(ACTIVE_KEY, JSON.stringify(active));
     else localStorage.removeItem(ACTIVE_KEY);
   } catch (e) {}
+  natWorkoutSync();
 }
 // 같은 기기에서 앱이 두 개 열려 있을 때(휴식 알림·홈 화면·브라우저로 다시 연 경우 등), 한쪽에서 고친 무게·횟수를
 // 오래된 쪽이 메모·체크 한 번에 예전 값으로 덮어쓰던 문제가 있었다. 저장본이 더 새로우면 그걸 따른다.
@@ -2405,39 +2416,55 @@ function fillFromPrev(b, prev, live) {
     if (p) ['w', 'r', 's', 'd'].forEach(function (k) { if (s[k] == null && p[k] != null) s[k] = p[k]; });
   });
 }
+// 세트 하나를 완료로 — 빈 칸은 이전 기록 값으로 채우고 PR을 판정한다. 값이 모자라면 false.
+// 앱 화면의 체크와 폰 상단 알림·위젯의 [세트 완료](natWorkoutApply)가 같이 쓴다.
+function markSetDone(o, bi, j, quiet) {
+  var b = o.exercises[bi], s = b && b.sets[j];
+  if (!s) return false;
+  if (s.done) return true;
+  var type = exType(b.exId);
+  // 비어 있는 칸은 이전 기록(placeholder) 값으로 채운다 — 같은 무게로 반복할 때 바로 체크만 하면 되게
+  var prev = previousSets(b.exId, o.start, o.id);
+  var p = prevFor(prev, b.sets, j);
+  COLS[type].forEach(function (col) {
+    var k = col.k === 'm' ? 's' : col.k;
+    if (s[k] == null && p && p[k] != null) s[k] = p[k];
+  });
+  if (!setValid(s, type)) {
+    if (!quiet) toast(type === 't' ? '시간을 입력하세요' : type === 'dt' ? '거리나 시간을 입력하세요' : '횟수를 입력하세요');
+    return false;
+  }
+  s.done = true;
+  if (o === active) { natLastBi = bi; natLastFor = o.start; }
+  // PR 판정 — 이전 기록이 있는 종목만 (처음 하는 종목은 표시 안 함)
+  if (isWork(s)) {
+    var hist = bestBefore(b.exId, o.start, o.id);
+    var cur = 0, curW = 0;
+    o.exercises.forEach(function (x) {
+      if (x.exId !== b.exId) return;
+      x.sets.forEach(function (y) { if (y !== s && y.done && isWork(y)) { cur = Math.max(cur, setScore(y, type)); curW = Math.max(curW, y.w || 0); } });
+    });
+    var sc = setScore(s, type);
+    var isPr = hist.score > 0 && (sc > Math.max(hist.score, cur) || ((type === 'wr' || type === 'r') && (s.w || 0) > Math.max(hist.w, curW)));
+    if (isPr) { s.pr = true; toast('🏆 개인 기록! ' + exName(b.exId) + ' ' + fmtSet(s, type), 3000); }
+  }
+  return true;
+}
+// 세트를 마친 뒤 쉴 시간(초) — 슈퍼세트 중간 종목은 쉬지 않고 다음 종목으로 (묶음의 마지막 종목을 마쳤을 때만 휴식)
+function restAfter(blocks, bi) {
+  var ssi = ssInfo(blocks, bi), b = blocks[bi];
+  if (ssi.on && !ssi.last) return 0;
+  return b.rest != null ? b.rest : data.settings.rest;
+}
 function toggleCheck(c, ed, el, changed) {
   var o = ed.obj, s = c.b.sets[c.j], type = exType(c.b.exId);
   if (s.done) {
     s.done = false; delete s.pr;
   } else {
-    // 비어 있는 칸은 이전 기록(placeholder) 값으로 채운다 — 같은 무게로 반복할 때 바로 체크만 하면 되게
-    var prev = previousSets(c.b.exId, o.start, o.id);
-    var p = prevFor(prev, c.b.sets, c.j);
-    COLS[type].forEach(function (col) {
-      var k = col.k === 'm' ? 's' : col.k;
-      if (s[k] == null && p && p[k] != null) s[k] = p[k];
-    });
-    if (!setValid(s, type)) {
-      toast(type === 't' ? '시간을 입력하세요' : type === 'dt' ? '거리나 시간을 입력하세요' : '횟수를 입력하세요');
-      return;
-    }
-    s.done = true;
+    if (!markSetDone(o, c.bi, c.j)) return;
     natHaptic('check');
-    // PR 판정 — 이전 기록이 있는 종목만 (처음 하는 종목은 표시 안 함)
-    if (isWork(s)) {
-      var hist = bestBefore(c.b.exId, o.start, o.id);
-      var cur = 0, curW = 0;
-      o.exercises.forEach(function (b) {
-        if (b.exId !== c.b.exId) return;
-        b.sets.forEach(function (x) { if (x !== s && x.done && isWork(x)) { cur = Math.max(cur, setScore(x, type)); curW = Math.max(curW, x.w || 0); } });
-      });
-      var sc = setScore(s, type);
-      var isPr = hist.score > 0 && (sc > Math.max(hist.score, cur) || ((type === 'wr' || type === 'r') && (s.w || 0) > Math.max(hist.w, curW)));
-      if (isPr) { s.pr = true; toast('🏆 개인 기록! ' + exName(c.b.exId) + ' ' + fmtSet(s, type), 3000); }
-    }
-    // 슈퍼세트 중간 종목은 쉬지 않고 다음 종목으로 — 묶음의 마지막 종목을 마쳤을 때만 휴식
     var ssi = ssInfo(o.exercises, c.bi);
-    var rest = c.b.rest != null ? c.b.rest : data.settings.rest;
+    var rest = restAfter(o.exercises, c.bi);
     if (ssi.on && !ssi.last) toast('슈퍼세트 — 쉬지 말고 ' + exName(o.exercises[c.bi + 1].exId) + '로');
     else if (rest > 0) startRest(rest);
   }
@@ -2508,7 +2535,7 @@ function nat(plugin, method, opts) {
   if (!isNative()) return Promise.resolve(null);
   try { return Promise.resolve(Capacitor.nativePromise(plugin, method, opts || {})).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); }
 }
-var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false, natV2 = false, natV3 = false;
+var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false, natV2 = false, natV3 = false, natV4 = false;
 var natSound = null;   // 휴식 끝 소리 설정 {kind, title, insistent} — 폰(앱)에만 저장, 새 앱(v3)에서만
 function natInit() {
   if (!isNative() || natReady) return;
@@ -2516,7 +2543,8 @@ function natInit() {
   nat('LocalNotifications', 'createChannel', { id: 'rest', name: '휴식 끝 알림', description: '휴식 타이머가 끝나면 알려줘요', importance: 5, visibility: 1, vibration: true });
   // 새 앱(RestTimer v2)은 알람 시계 방식 + 알림 버튼을 직접 처리 — 예전 설치본이면 LocalNotifications로 예약
   nat('RestTimer', 'state').then(function (r) {
-    natV2 = !!(r && r.v >= 2); natV3 = !!(r && r.v >= 3); natApplyAction(r);
+    natV2 = !!(r && r.v >= 2); natV3 = !!(r && r.v >= 3); natV4 = !!(r && r.v >= 4); natApplyAction(r);
+    if (natV4) nat('Workout', 'state').then(function (w) { natWoOn = !!(w && w.on); natWorkoutApply(w); natWorkoutSync(true); });
     if (natV3) nat('RestTimer', 'getSound').then(function (x) { if (x) { natSound = x; if (currentTab === 'settings' && !pages.length) refreshTab(); } });
   }).then(natCheckExact).then(natEnsurePerm);
   // 앱을 나갈 때(홈 버튼·다른 앱): 홈 화면 위젯·바로가기를 지금 상태로, 못 올린 변경은 자동 백업에 맡긴다
@@ -2524,6 +2552,8 @@ function natInit() {
   // 위젯·바로가기로 앱을 열면 그 동작(루틴 시작·이어하기)을 바로 한다
   try { Capacitor.addListener('App', 'appUrlOpen', function (e) { natOpenUrl(e && e.url); }); } catch (e) {}
   try { Capacitor.addListener('RestTimer', 'action', natApplyAction); } catch (e) {}
+  // 상단 알림·위젯의 [세트 완료] [−15초] [+15초] [건너뛰기] (새 앱 v4)
+  try { Capacitor.addListener('Workout', 'action', natWorkoutApply); } catch (e) {}
   // 폰 뒤로가기: 앱이 직접 받아서 메뉴 → 화면 → 운동 탭 순으로 닫고, 맨 처음 화면에서는 두 번 눌러야 나간다
   try { Capacitor.addListener('App', 'backButton', natBack); } catch (e) {}
 }
@@ -2578,12 +2608,25 @@ function natAck() {
   if (!natEndPending) return;
   if (active && active.restEnd > Date.now()) { natEndPending = false; return; }   // 새 휴식이 이미 시작됨 — 그 알람은 지우면 안 됨
   natEndPending = false;
+  if (natV4) { nat('Workout', 'ack'); if (!active && natWoOn) { natWoOn = false; natWoSent = ''; nat('Workout', 'stop'); } return; }
   nat('RestTimer', 'stop');
 }
 // 설정의 '알람 시험': 5초 뒤 실제 휴식 끝과 같은 방식으로 울린다 (화면을 꺼 두고 확인)
 function natTestAlarm() {
   if (active && active.restEnd > Date.now()) { toast('휴식 중에는 시험할 수 없어요'); return; }
   if (!restNotifyOn()) { toast('먼저 \u2018휴식 끝 폰 알림\u2019을 켜 주세요'); return; }
+  if (natV4) {
+    // 실제 휴식과 같은 길(운동 중 알림 서비스 → 직접 울림)로 시험 — 운동 중에는 그 운동의 알림을 덮어쓰게 되므로 막는다
+    if (active) { toast('운동 중에는 시험할 수 없어요 — 운동을 마친 뒤 해 보세요'); return; }
+    var t0 = Date.now();
+    natWoOn = true; natWoSent = '';
+    nat('Workout', 'update', { start: t0, title: '알람 시험', end: t0 + 5000, total: 5, plan: [], alarm: true, ongoing: ongoingOn(), test: true,
+      endBody: '알람이 잘 울려요', seen: 0 });
+    // 울린 뒤 상단의 '운동 중' 알림은 내린다 (휴식 끝 알림·소리는 그대로)
+    setTimeout(function () { natEndPending = true; if (!active) nat('Workout', 'update', { start: t0, title: '알람 시험', end: 0, plan: [], alarm: true, ongoing: false, test: true, seen: 0 }); }, 5600);
+    toast('5초 뒤에 울려요 — 지금 화면을 꺼 보세요', 4000);
+    return;
+  }
   nat('RestTimer', 'start', { end: Date.now() + 5000, title: '알람 시험', body: '5초 뒤에 울려요', endBody: '알람이 잘 울려요', alarm: true });
   setTimeout(function () { natEndPending = true; }, 5000);
   toast('5초 뒤에 울려요 — 지금 화면을 꺼 보세요', 4000);
@@ -2591,6 +2634,7 @@ function natTestAlarm() {
 // 휴식 중에는 폰 상단(알림창·잠금화면)에 남은 시간이 줄어드는 타이머를 띄운다 — 앱 안의 RestTimer 플러그인
 function natRestTimer() {
   if (!isNative()) return;
+  if (natV4) { natWorkoutSync(true); return; }
   if (active && active.restEnd > Date.now()) {
     var b = active.exercises && active.exercises.filter(function (x) { return x.sets.some(function (st) { return !st.done; }); })[0];
     nat('RestTimer', 'start', { end: active.restEnd, title: '휴식 중', body: active.name + (b ? ' · 다음: ' + exName(b.exId) : ''),
@@ -2610,6 +2654,80 @@ function natApplyAction(r) {
     active.restEnd = 0; restSwScheduled = false;
   }
   saveActive(); tickTimers();
+}
+// ---- 운동 중 상단 알림 · 위젯 리모컨 (새 앱 v4: Workout 플러그인) ----
+// 운동하는 동안 폰 상단에 운동 시간·다음 세트·[세트 완료], 휴식 중엔 남은 시간·[−15초][+15초][건너뛰기]를 띄운다.
+// 휴식 끝 소리는 폰(서비스)이 제시각에 직접 낸다. 버튼으로 한 일은 폰에 쌓였다가 natWorkoutApply로 기록에 들어온다.
+var natSeq = 0, natWoOn = false, natWoSent = '', natWoTimer = null, natLastBi = -1, natLastFor = 0;
+var NAT_ONGOING_KEY = 'el-native-ongoing';
+function ongoingOn() { var v = null; try { v = localStorage.getItem(NAT_ONGOING_KEY); } catch (e) {} return v !== '0'; }
+function toggleOngoing() {
+  try { localStorage.setItem(NAT_ONGOING_KEY, ongoingOn() ? '0' : '1'); } catch (e) {}
+  natWorkoutSync(true); refreshTab();
+}
+// 남은 세트를 할 순서대로 (최대 12개) — 방금 하던 종목부터, 슈퍼세트는 묶음 안에서 번갈아. 값은 비어 있으면 지난 기록으로 채운 값
+function natPlan(o) {
+  var ex = o.exercises, groups = [], i = 0;
+  while (i < ex.length) {
+    var g = [i];
+    while (ssInfo(ex, i).on && !ssInfo(ex, i).last && i + 1 < ex.length) g.push(++i);
+    groups.push(g); i++;
+  }
+  var gi = 0;
+  if (natLastBi >= 0 && natLastFor === o.start) groups.forEach(function (g, k) { if (g.indexOf(natLastBi) >= 0) gi = k; });
+  groups = groups.slice(gi).concat(groups.slice(0, gi));
+  var out = [];
+  groups.forEach(function (g) {
+    var maxN = 0, prevOf = {};
+    g.forEach(function (k) { maxN = Math.max(maxN, ex[k].sets.length); prevOf[k] = previousSets(ex[k].exId, o.start, o.id); });
+    for (var j = 0; j < maxN; j++) g.forEach(function (k) {
+      var b = ex[k], st = b.sets[j];
+      if (!st || st.done || out.length >= 12) return;
+      var type = exType(b.exId), v = { t: st.t }, pv = prevFor(prevOf[k], b.sets, j);
+      ['w', 'r', 's', 'd'].forEach(function (f) { v[f] = st[f] != null ? st[f] : pv && pv[f] != null ? pv[f] : undefined; });
+      var ok = setValid(v, type);
+      out.push({ bi: k, si: j, label: exName(b.exId) + ' ' + (j + 1) + '/' + b.sets.length + (st.t === 'w' ? ' 워밍업' : ''),
+        sub: ok ? fmtSet(v, type) : '', rest: restAfter(ex, k), ok: ok });
+    });
+  });
+  return out;
+}
+// 진행 중 운동을 폰에 알린다 (바뀐 게 있을 때만). now가 아니면 잠깐 모아서 보낸다 — 무게를 칠 때마다 보내지 않게
+function natWorkoutSync(now) {
+  if (!isNative() || !natV4) return;
+  clearTimeout(natWoTimer);
+  if (!now) { natWoTimer = setTimeout(function () { natWorkoutSync(true); }, 400); return; }
+  if (!active) {
+    if (natWoOn) { natWoOn = false; natWoSent = ''; nat('Workout', 'stop'); }
+    return;
+  }
+  var p = { start: active.start, title: active.name || '운동', end: active.restEnd > Date.now() ? active.restEnd : 0, total: active.restTotal || 0,
+    plan: natPlan(active), alarm: restNotifyOn(), ongoing: ongoingOn(), endBody: '다음 세트를 시작하세요 · ' + (active.name || ''), seen: natSeq };
+  var key = JSON.stringify(p);
+  if (key === natWoSent) return;
+  natWoSent = key; natWoOn = true;
+  nat('Workout', 'update', p).then(function (r) { if (r && (r.seq > natSeq || (r.q && r.q.length))) natWorkoutApply(r); });
+}
+// 폰(상단 알림·위젯)에서 누른 것을 기록에 반영 — 앱이 떠 있으면 바로, 아니면 돌아왔을 때
+function natWorkoutApply(r) {
+  if (!r || !natV4) return;
+  var q = r.q || [];
+  if (q.length) nat('Workout', 'state', { consume: true });
+  if ((r.seq || 0) <= natSeq && !q.length) return;
+  natSeq = r.seq || 0;
+  if (!active) return;
+  var any = false;
+  q.forEach(function (a) {
+    if (a.t === 'done' && markSetDone(active, a.bi, a.si, true)) any = true;
+  });
+  var end = r.end > Date.now() ? r.end : 0;
+  if (end) {
+    if (end !== active.restEnd) active.restNotified = false;
+    active.restEnd = end; active.restTotal = r.total || active.restTotal; restSwScheduled = restNotifyOn();
+  } else if (active.restEnd) { active.restEnd = 0; restSwScheduled = false; }
+  natWoSent = '';
+  saveActive(); tickTimers();
+  if (any) pages.forEach(function (pg) { if (pg.isLive) pg.render(); });
 }
 // 운동 중에는 화면이 꺼지지 않게 (설정에서 끌 수 있음)
 function natSyncAwake() {
@@ -2670,7 +2788,17 @@ function natHomeUpdate() {
   if (active) { btn = '▶ 이어하기 · ' + active.name; url = 'exerciselog://resume'; }
   else if (next) { btn = '▶ ' + next.name + ' 시작'; url = 'exerciselog://start?r=' + encodeURIComponent(next.id); }
   else { btn = '▶ 빈 운동 시작'; url = 'exerciselog://start'; }
-  var home = { recent: recent, lastAt: last ? last.start : 0, lastName: last ? last.name : '', goal: st.cur ? ' · 연속 ' + st.cur + '주' : '', btn: btn, url: url };
+  // 날짜별 운동(분·횟수) — 위젯의 이번 주 요일 점과 운동 달력(최근 17주)
+  var byDay = {}, from = weekStart(Date.now()) - 16 * 7 * 86400000;
+  data.workouts.forEach(function (w) {
+    if (w.start < from) return;
+    var d = new Date(w.start), k = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+    var x = byDay[k] || (byDay[k] = [0, 0]);
+    x[0] += Math.round(workoutDuration(w) / 60); x[1]++;
+  });
+  var days = Object.keys(byDay).sort().map(function (k) { return k + ':' + byDay[k][0] + ':' + byDay[k][1]; }).join(',');
+  var home = { recent: recent, lastAt: last ? last.start : 0, lastName: last ? last.name : '', goal: st.cur ? ' · 연속 ' + st.cur + '주' : '', btn: btn, url: url,
+    days: days, weekGoal: data.settings.weekGoal || 0, streak: st.cur || 0 };
   // 바로가기: 이어하기(또는 빈 운동) + 자주 쓰는 루틴(즐겨찾기 먼저, 최근에 한 순) 3개
   var lastOf = {};
   data.workouts.forEach(function (w) { if (w.routineId && w.start > (lastOf[w.routineId] || 0)) lastOf[w.routineId] = w.start; });
@@ -2678,6 +2806,8 @@ function natHomeUpdate() {
     return (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (lastOf[b.id] || 0) - (lastOf[a.id] || 0);
   });
   if (next) rs = [next].concat(rs.filter(function (r) { return r.id !== next.id; }));   // 다음 차례 루틴은 꼭 들어가게 맨 앞에
+  // 위젯 '빠른 시작': 4개
+  home.routines = rs.slice(0, 4).map(function (r) { return { id: r.id, name: r.name, last: lastOf[r.id] || 0, n: r.exercises.length, next: !!(next && r.id === next.id) }; });
   rs = rs.slice(0, 3);
   var items = [active ? { id: 'resume', label: '이어하기', long: '이어하기 · ' + active.name, url: 'exerciselog://resume' }
     : { id: 'empty', label: '빈 운동 시작', url: 'exerciselog://start' }].concat(rs.map(function (r) {
@@ -2696,6 +2826,7 @@ function natOpenUrl(u) {
   function go() {
     switchTab('workout');
     if (m[1] === 'resume') { if (active) openEditor('live'); else toast('진행 중인 운동이 없어요'); return; }
+    if (m[1] === 'history') { switchTab('history'); return; }
     if (m[1] !== 'start') return;
     var rid = m[2] ? decodeURIComponent(m[2]) : '';
     var r = rid ? data.routines.find(function (x) { return x.id === rid; }) : null;
@@ -3499,10 +3630,27 @@ function streakChip() {
   if (!st.cur) return '';
   return '<span class="streak' + (st.thisWeek ? '' : ' wait') + '" title="' + (st.thisWeek ? '이번 주 포함' : '이번 주에 운동하면 이어져요') + '">' + icon('flame', 14) + '연속 ' + st.cur + '주' + '</span>';
 }
+// 주간 운동 목표(설정)가 있으면 이번 주 요일별 운동한 날과 진행 (홈 화면 위젯 '이번 주'와 같은 모양)
+function weekGoalHtml() {
+  var goal = data.settings.weekGoal || 0;
+  if (!goal) return '';
+  var ws = weekStart(Date.now()), on = [0, 0, 0, 0, 0, 0, 0], n = 0, today = Math.floor((Date.now() - ws) / 86400000);
+  data.workouts.forEach(function (w) {
+    if (w.start < ws || w.start >= ws + 7 * 86400000) return;
+    n++; var di = Math.floor((w.start - ws) / 86400000); if (di >= 0 && di < 7) on[di]++;
+  });
+  var done = n >= goal;
+  return '<div class="card wk-goal' + (done ? ' met' : '') + '"><div class="wg-head"><b>' + (done ? '이번 주 목표 달성!' : '이번 주 ' + n + ' / ' + goal + '회') + '</b>' +
+    '<small>' + (done ? n + '회 운동' : goal - n + '회 남음') + '</small></div><div class="wg-days">' +
+    '월화수목금토일'.split('').map(function (d, i) {
+      return '<span class="' + (on[i] ? 'on' : i === today ? 'today' : '') + '">' + d + '</span>';
+    }).join('') + '</div></div>';
+}
 function workoutTabHtml() {
   var sk = streakChip(), st0 = weekStreak();
   var h = '<div class="sec-head"><h2 class="sec-title">빠른 시작</h2>' + sk + '</div>' +
-    (st0.cur && !st0.thisWeek ? '<p class="hint left streak-hint">이번 주에 한 번 운동하면 ' + (st0.cur + 1) + '주 연속이 돼요.</p>' : '');
+    (st0.cur && !st0.thisWeek ? '<p class="hint left streak-hint">이번 주에 한 번 운동하면 ' + (st0.cur + 1) + '주 연속이 돼요.</p>' : '') +
+    weekGoalHtml();
   if (active) {
     h += '<button class="card resume" data-a="resume"><span class="pulse"></span><span class="list-main"><b>' + esc(active.name) + '</b>' +
       '<small>진행 중 · <span class="js-elapsed"></span><span class="js-restbar" hidden> · 휴식 <span class="js-resttime">0:00</span></span></small></span>' +
@@ -3973,9 +4121,9 @@ var HELP = [
     'GitHub에 연결돼 있으면 데이터 카드의 **예전 버전에서 되돌리기**로 실수로 지운 운동을 되살리거나 그때 상태로 돌아갈 수 있어요.',
     '가끔 **백업 파일 저장**도 해 두세요. 기기를 바꾸거나 문제가 생겼을 때 **백업 불러오기**로 합치거나 바꿀 수 있어요.',
     '브라우저의 **홈 화면에 추가**로 앱처럼 쓰면 더 빠르고, 휴식 끝 **폰 알림**도 더 잘 와요.',
-    '**안드로이드 앱**(설치 파일)으로 쓰면 휴식 끝 알림이 화면이 꺼져 있어도 제시각에 울리고, 휴식 중에는 폰 상단에 남은 시간이 표시되고([+30초]·[건너뛰기] 버튼으로 바로 조절), 운동 중에는 화면이 꺼지지 않아요. 뒤로가기로 메뉴·화면을 닫을 수 있어요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.',
+    '**안드로이드 앱**(설치 파일)으로 쓰면 운동하는 동안 폰 상단(알림창·잠금화면)에 운동 시간과 **다음 세트**가 떠서 [세트 완료]로 앱을 열지 않고 체크할 수 있어요. 휴식 중에는 남은 시간과 [−15초]·[+15초]·[건너뛰기]가 보이고, 휴식이 끝나면 화면이 꺼져 있어도 **제시각에** 울려요(끝 알림의 [30초 더 쉬기]로 연장). 운동 중에는 화면이 꺼지지 않게 할 수 있고, 뒤로가기 버튼도 앱 안에서 동작해요. 앱은 이 웹앱을 그대로 불러오므로 고친 내용이 바로 반영돼요. 기록은 GitHub 동기화로 이어서 쓰세요.',
     '안드로이드 앱에서는 설정 → **휴식 끝 폰 알람**에서 알람음·폰에 있는 소리·진동만을 고르고 **알람 시험**으로 미리 확인할 수 있어요. **끌 때까지 계속 울리기**를 켜면 앱을 만질 때까지 되풀이해요.',
-    '홈 화면을 길게 눌러 **운동일지 위젯**을 추가하면 이번 주 횟수·마지막 운동과 다음 차례 루틴의 **시작 버튼**이 보여요. 앱 아이콘을 길게 누르면 자주 쓰는 루틴을 바로 시작할 수 있어요.',
+    '홈 화면을 길게 눌러 위젯을 추가할 수 있어요. **이번 주**(요일별 운동한 날·주간 목표·연속 주·다음 루틴 시작 — 운동 중에는 세트 완료·휴식 버튼이 있는 리모컨으로 바뀜), **빠른 시작**(루틴 4개, 다음 차례 강조), **운동 달력**(최근 17주 운동한 날). 주간 목표는 설정 → 운동에서 정해요. 앱 아이콘을 길게 누르면 자주 쓰는 루틴을 바로 시작할 수 있어요.',
     '안드로이드 앱에서 헬스장처럼 인터넷이 끊긴 곳에서 기록하고 앱을 닫아도, 나중에 인터넷이 연결되면 **폰이 알아서 GitHub에 올려요**(그 사이 다른 기기에서 저장했으면 다음에 앱을 열 때 합쳐요).'
   ]],
   ['이렇게 쓰면 좋아요', '하루 흐름 예시', [
@@ -4264,6 +4412,7 @@ function settingsTabHtml() {
   var notifyRow = '<div class="row"><span class="list-main"><span class="row-label">휴식 끝 폰 알림</span><small>' + (isNative() ? '화면이 꺼져 있거나 다른 앱을 써도 제시각에 울려요 · 이 폰에만 저장' : '앱을 벗어나 있어도 알려줘요 · 안드로이드 홈 화면 앱에서 가장 잘 동작, iOS는 늦을 수 있어요') + '</small></span><button class="switch' + (restNotifyOn() && (isNative() || (typeof Notification !== 'undefined' && Notification.permission !== 'denied')) ? ' on' : '') + '" data-a="rest-notify" aria-label="휴식 끝 폰 알림"></button></div>';
   h += '<h2 class="sec-title">운동</h2><div class="card">' +
     '<div class="row"><span>기본 휴식 시간</span><div class="stepper"><button data-a="rest-dec" aria-label="줄이기">−</button><b>' + fmtRest(s.rest) + '</b><button data-a="rest-inc" aria-label="늘리기">+</button></div></div>' +
+    '<div class="row"><span class="list-main"><span class="row-label">주간 운동 목표</span><small>운동 탭과 홈 화면 위젯에 이번 주 진행을 보여줘요</small></span><div class="stepper"><button data-a="wg-dec" aria-label="주간 목표 줄이기">−</button><b>' + (s.weekGoal ? '주 ' + s.weekGoal + '회' : '없음') + '</b><button data-a="wg-inc" aria-label="주간 목표 늘리기">+</button></div></div>' +
     '<div class="row">' + (isNative() && natV2 ? '<span class="list-main"><span class="row-label">휴식 끝 알림음</span><small>폰 알람을 꺼 뒀을 때 앱이 내는 소리</small></span>' : '<span>휴식 끝 알림음</span>') + '<button class="switch' + (s.sound ? ' on' : '') + '" data-a="toggle" data-k="sound" aria-label="알림음"></button></div>' +
     '<div class="row"><span>휴식 끝 진동</span><button class="switch' + (s.vibrate ? ' on' : '') + '" data-a="toggle" data-k="vibrate" aria-label="진동"></button></div>' +
     (isNative() && natV2 ? '' : notifyRow) +
@@ -4272,6 +4421,7 @@ function settingsTabHtml() {
   // 안드로이드 앱(새 설치본): 휴식 끝 폰 알람 설정을 한 카드로 — 앱 화면을 보고 있어도 폰 알람이 울린다
   if (isNative() && natV2) {
     h += '<h2 class="sec-title">휴식 끝 폰 알람</h2><div class="card">' + notifyRow +
+      (natV4 ? '<div class="row"><span class="list-main"><span class="row-label">운동 중 상단 알림</span><small>알림창·잠금화면에서 세트 완료, 휴식 −15초·+15초·건너뛰기 · 휴식 끝을 제시각에 울려요</small></span><button class="switch' + (ongoingOn() ? ' on' : '') + '" data-a="ongoing" aria-label="운동 중 상단 알림"></button></div>' : '') +
       (natSound ? '<div class="row"><span class="list-main"><span class="row-label">알람 소리</span><small>' + esc(natSoundLabel()) + '</small></span><button class="btn btn-secondary btn-sm" data-a="rest-sound">바꾸기</button></div>' +
         '<div class="row"><span class="list-main"><span class="row-label">끌 때까지 계속 울리기</span><small>앱을 만지거나 알림을 누를 때까지 되풀이해요</small></span><button class="switch' + (natSound.insistent ? ' on' : '') + '" data-a="rest-insist" aria-label="끌 때까지 계속 울리기"></button></div>' : '') +
       '<div class="row"><span class="list-main"><span class="row-label">알람 시험</span><small>5초 뒤에 실제 휴식 끝 알람이 울려요 · 화면을 꺼 두고 확인</small></span><button class="btn btn-secondary btn-sm" data-a="rest-test">시험</button></div></div>';
@@ -4524,6 +4674,9 @@ $('view').addEventListener('click', function (e) {
     case 'rest-sound': natPickSound(); break;
     case 'rest-test': natTestAlarm(); break;
     case 'rest-insist': natToggleInsist(); break;
+    case 'ongoing': toggleOngoing(); break;
+    case 'wg-dec': case 'wg-inc':
+      data.settings.weekGoal = Math.max(0, Math.min(7, (data.settings.weekGoal || 0) + (act === 'wg-inc' ? 1 : -1))); save(); refreshTab(); break;
     case 'gym-add':
       var gd = ($('gym-move-date') || {}).value;
       if (!gd) { toast('날짜를 고르세요'); break; }
@@ -4570,7 +4723,7 @@ $('minibar').addEventListener('click', function () { if (active) openEditor('liv
 });
 document.addEventListener('pointerdown', function () { if (natEndPending) natAck(); }, { passive: true, capture: true });
 setInterval(tickTimers, 500);
-document.addEventListener('visibilitychange', function () { if (!document.hidden) { natInit(); natCheckExact(); nat('RestTimer', 'state').then(natApplyAction); adoptStoredActive(); tickTimers(); natBackupCheck().then(function () { syncNow(false); }); natAck(); } else { scheduleRestNotify(); natLeave(); } });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { natInit(); natCheckExact(); nat('RestTimer', 'state').then(natApplyAction); if (natV4) nat('Workout', 'state').then(natWorkoutApply); adoptStoredActive(); tickTimers(); natBackupCheck().then(function () { syncNow(false); }); natAck(); } else { scheduleRestNotify(); natLeave(); } });
 // 인터넷이 다시 연결되면 못 올린 변경을 올리고 최신 내용을 합친다
 window.addEventListener('online', function () { lastPull = 0; syncNow(false); });
 $('sync-chip').addEventListener('click', function () { syncNow(true); });

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 홈 화면 위젯 '운동 달력': 최근 16주 운동한 날을 칸으로 (진할수록 오래·많이). CalendarWidget이 그림을 그려 넣음 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/c_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:id="@+id/c_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:maxLines="1" android:ellipsize="end" android:text="운동 달력" android:textColor="@color/widget_text"
+            android:textSize="14sp" android:textStyle="bold" />
+        <TextView android:id="@+id/c_sub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxLines="1"
+            android:text="" android:textColor="@color/widget_muted" android:textSize="12sp" />
+    </LinearLayout>
+    <ImageView android:id="@+id/c_img" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:layout_marginTop="8dp" android:contentDescription="최근 16주 운동한 날" android:scaleType="fitCenter" />
+</LinearLayout>
