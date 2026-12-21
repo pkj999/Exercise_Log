@@ -3,4 +3,8 @@
     <color name="widget_bg">#1E2228</color>
     <color name="widget_text">#F2F4F6</color>
     <color name="widget_muted">#9EA7B3</color>
+    <color name="widget_accent">#4D8EF7</color>
+    <color name="widget_tint">#22324D</color>
+    <color name="widget_dot_off">#2C323B</color>
+    <color name="widget_btn2">#2C323B</color>
 </resources>

@@ -233,6 +233,13 @@ let BASE = '';
       await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
     });
     if (!dark) {
+      await check('루틴 카드의 슈퍼세트 표시(A·B)가 종목 이름 앞에 작게 붙음 (줄을 차지하지 않음)', async () => {
+        await tab(p, 'workout');
+        const tg = p.locator('.card.routine .wk-line .ss-tag').first();
+        assert(await tg.count(), '슈퍼세트 표시가 없음');
+        const b = await tg.boundingBox();
+        assert(b.width < 40 && b.height <= 24, '슈퍼세트 표시 크기가 이상함: ' + Math.round(b.width) + '×' + Math.round(b.height));
+      });
       await check('설정 탭 하단 버전 표시가 APP_VERSION·APP_BUILD_DATE와 같음', async () => {
         await tab(p, 'settings');
         const v = await p.evaluate(() => ({ v: APP_VERSION, d: APP_BUILD_DATE, text: document.body.innerText }));
@@ -551,6 +558,156 @@ let BASE = '';
       await p.evaluate(() => natBackupCheck()); await p.waitForTimeout(100);
       eq(await p.evaluate(() => store.hasPending()), true, '내용이 바뀌었는데 올라간 것으로 처리함');
       await p.evaluate(() => { localStorage.removeItem('wt-github-cfg'); localStorage.removeItem('el-github-pending'); });
+    });
+    await ctx.close();
+  }
+  if (FIX) {
+    // 새 앱(v4): 운동 중 상단 알림(Workout 플러그인) — 세트 완료·−15/+15초·건너뛰기를 폰에서 누르면 기록에 반영, 위젯 3종 데이터, 주간 목표
+    const { ctx, p } = await newPage(browser, fixture, { label: '안드로이드-v4' });
+    page = p;
+    await p.addInitScript(() => {
+      window.__nat = []; window.__natL = {};
+      window.__natR = { 'RestTimer.state': { v: 4, actAt: 0 }, 'RestTimer.getSound': { kind: 'default', insistent: false, title: '' },
+        'Workout.state': { v: 4, on: false, seq: 0, end: 0, total: 0, q: [] },
+        'LocalNotifications.checkPermissions': { display: 'granted' }, 'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' } };
+      window.Capacitor = { isNativePlatform: () => true, addListener: (pl, ev, cb) => { window.__natL[pl + '.' + ev] = cb; }, nativePromise: (pl, m, o) => {
+        window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
+        const k = pl + '.' + m;
+        if (k === 'Workout.update') return Promise.resolve({ v: 4, on: true, seq: window.__natR['Workout.state'].seq, q: [] });
+        return Promise.resolve(window.__natR[k] || {});
+      } };
+    });
+    await p.reload(); await p.waitForTimeout(800);
+    const calls = (f) => p.evaluate((f) => window.__nat.filter((c) => (c[0] + '.' + c[1]) === f), f);
+    const clear = () => p.evaluate(() => { window.__nat = []; });
+    const lastUpd = async () => (await calls('Workout.update')).pop();
+    await check('안드로이드 앱 v4: 운동을 시작하면 폰 상단 알림에 다음 세트 목록을 넘기고, 세트 체크·휴식은 Workout으로', async () => {
+      await clear();
+      await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(800);
+      const u = await lastUpd();
+      assert(u, '운동 상태를 폰에 넘기지 않음');
+      const a0 = await p.evaluate(() => ({ start: active.start, name: active.name, ex: exName(active.exercises[0].exId), n: active.exercises[0].sets.length, w: active.exercises[0].sets[0].t === 'w' }));
+      eq(u[2].start, a0.start, '운동 시작 시각');
+      eq(u[2].title, a0.name, '운동 이름');
+      assert(u[2].plan.length > 0 && u[2].plan.length <= 12, '다음 세트 목록 개수: ' + u[2].plan.length);
+      eq(u[2].plan[0].label, a0.ex + ' 1/' + a0.n + (a0.w ? ' 워밍업' : ''), '첫 세트 이름');
+      eq(u[2].plan[0].bi + ',' + u[2].plan[0].si, '0,0', '첫 세트 위치');
+      eq(u[2].alarm, true, '휴식 끝 알람 켜짐(폰 기본값)');
+      eq(u[2].ongoing, true, '상단 알림 켜짐(기본값)');
+      await clear();
+      await p.locator('.page.in section.block').nth(0).locator('[data-e="check"]').nth(0).click(); await p.waitForTimeout(700);
+      const restEnd = await p.evaluate(() => active.restEnd);
+      assert(restEnd > Date.now(), '세트 체크 후 휴식이 시작되지 않음');
+      const u2 = await lastUpd();
+      eq(u2 && u2[2].end, restEnd, '휴식 끝 시각을 폰에 넘김');
+      eq(u2[2].plan[0].si, 1, '체크한 세트는 목록에서 빠짐');
+      eq((await calls('RestTimer.start')).length, 0, 'v4인데 예전 RestTimer로도 예약함');
+      eq((await calls('LocalNotifications.schedule')).length, 0, 'v4인데 LocalNotifications로도 예약함');
+    });
+    await check('안드로이드 앱 v4: 알림의 [세트 완료]·[+15초]·[건너뛰기]가 기록과 화면에 반영 (같은 걸 두 번 반영하지 않음)', async () => {
+      const u = await lastUpd();
+      const it = u[2].plan[0];
+      const end = Date.now() + 90000;
+      await clear();
+      await p.evaluate((a) => { window.__natR['Workout.state'] = { v: 4, on: true, seq: 1, end: a.end, total: 90, q: [] };
+        window.__natL['Workout.action']({ v: 4, on: true, seq: 1, end: a.end, total: 90, q: [{ t: 'done', bi: a.bi, si: a.si, at: Date.now() }] }); }, { end, bi: it.bi, si: it.si });
+      await p.waitForTimeout(700);
+      eq(await p.evaluate((a) => !!active.exercises[a.bi].sets[a.si].done, it), true, '폰에서 완료한 세트가 체크되지 않음');
+      assert(await p.evaluate((a) => active.exercises[a.bi].sets[a.si].r > 0, it), '빈 칸을 지난 기록으로 채우지 않음');
+      eq(await p.evaluate(() => active.restEnd), end, '폰이 시작한 휴식을 따름');
+      assert((await calls('Workout.state')).some((c) => c[2].consume), '반영한 버튼 기록을 지우지 않음');
+      assert(await p.locator('.page.in section.block').nth(it.bi).locator('[data-e="check"]').nth(it.si).evaluate((e) => e.classList.contains('on')), '운동 화면의 체크 표시가 안 바뀜');
+      const u3 = await lastUpd();
+      eq(u3 && u3[2].seen, 1, '폰의 변경 번호를 확인했다고 알림');
+      assert(u3[2].plan[0].bi !== it.bi || u3[2].plan[0].si !== it.si, '완료한 세트가 목록에 남음');
+      // 같은 이벤트가 또 와도(큐 비움 전) 다시 반영하지 않는다 — seq가 같으면 무시
+      const doneCount = await p.evaluate(() => active.exercises.reduce((n, b) => n + b.sets.filter((s) => s.done).length, 0));
+      await p.evaluate(() => window.__natL['Workout.action']({ v: 4, on: true, seq: 1, end: active.restEnd, total: 90, q: [] })); await p.waitForTimeout(300);
+      eq(await p.evaluate(() => active.exercises.reduce((n, b) => n + b.sets.filter((s) => s.done).length, 0)), doneCount, '같은 변경을 두 번 반영함');
+      // +15초
+      const tot = await p.evaluate(() => active.restTotal);
+      await p.evaluate((e) => window.__natL['Workout.action']({ v: 4, on: true, seq: 2, end: e + 15000, total: 105, q: [] }), end); await p.waitForTimeout(300);
+      eq(await p.evaluate(() => active.restEnd), end + 15000, '+15초가 화면에 반영');
+      eq(await p.evaluate(() => active.restTotal), 105, '진행 막대 기준');
+      // 건너뛰기
+      await p.evaluate(() => window.__natL['Workout.action']({ v: 4, on: true, seq: 3, end: 0, total: 105, q: [] })); await p.waitForTimeout(300);
+      eq(await p.evaluate(() => active.restEnd), 0, '건너뛰기가 화면에 반영');
+      // 앱을 다시 열었을 때(이벤트를 못 받음) 쌓인 완료도 반영
+      const nxt = (await lastUpd())[2].plan[0];
+      await p.evaluate((a) => { window.__natR['Workout.state'] = { v: 4, on: true, seq: 4, end: 0, total: 0, q: [{ t: 'done', bi: a.bi, si: a.si, at: Date.now() }] }; }, nxt);
+      await p.evaluate(() => nat('Workout', 'state').then(natWorkoutApply)); await p.waitForTimeout(400);
+      eq(await p.evaluate((a) => !!active.exercises[a.bi].sets[a.si].done, nxt), true, '돌아왔을 때 쌓인 완료를 반영하지 않음');
+      await p.evaluate(() => { window.__natR['Workout.state'] = { v: 4, on: true, seq: 4, end: 0, total: 0, q: [] }; });
+    });
+    await check('안드로이드 앱 v4: 휴식이 끝나도 폰 알람을 지우지 않고, 앱을 만지면 Workout.ack', async () => {
+      await p.evaluate(() => { data.settings.sound = true; window.__beeps = 0; window.beep = () => { window.__beeps++; }; active.restTotal = 2; active.restEnd = Date.now() + 1500; saveActive(); scheduleRestNotify(); });
+      await clear(); await p.waitForTimeout(2300);
+      eq((await calls('Workout.stop')).length + (await calls('RestTimer.stop')).length, 0, '휴식이 끝나자마자 폰 알람을 지움');
+      eq(await p.evaluate(() => window.__beeps), 0, '폰이 울리는데 앱 소리까지 겹침');
+      await p.mouse.click(200, 120); await p.waitForTimeout(200);
+      eq((await calls('Workout.ack')).length, 1, '앱을 만졌는데 끝난 알람을 안 내림');
+    });
+    await check('안드로이드 앱 v4: 슈퍼세트는 번갈아(A1·B1·A2·B2), 묶음 중간은 휴식 0', async () => {
+      const r = await p.evaluate(() => {
+        const ids = data.exercises.slice(0, 2).map((e) => e.id);
+        const o = { id: 'tmp', start: Date.now(), exercises: [
+          { exId: ids[0], ss: 's1', rest: 60, sets: [{ t: 'n', w: 10, r: 5 }, { t: 'n', w: 10, r: 5 }] },
+          { exId: ids[1], ss: 's1', rest: 60, sets: [{ t: 'n', w: 20, r: 5 }, { t: 'n', w: 20, r: 5 }] }] };
+        return natPlan(o).map((x) => x.bi + '' + x.si + ':' + x.rest).join(' ');
+      });
+      eq(r, '00:0 10:60 01:0 11:60', '슈퍼세트 순서·휴식');
+    });
+    await check('안드로이드 앱 v4: 상단 알림 끄기 스위치, 운동 중엔 알람 시험 막기, 운동을 마치면 Workout.stop', async () => {
+      await p.evaluate(() => { if (pages.length) closePage(pages.length); }); await p.waitForTimeout(400);
+      await tab(p, 'settings');
+      assert(await p.locator('[data-a="ongoing"].on').count(), '운동 중 상단 알림 스위치가 없음(또는 꺼져 있음)');
+      await clear();
+      await p.click('[data-a="ongoing"]'); await p.waitForTimeout(300);
+      eq(await p.evaluate(() => localStorage.getItem('el-native-ongoing')), '0', '이 폰에만 저장');
+      eq((await lastUpd())[2].ongoing, false, '끈 것을 폰에 알리지 않음');
+      await p.click('[data-a="ongoing"]'); await p.waitForTimeout(300);
+      await clear();
+      await p.click('[data-a="rest-test"]'); await p.waitForTimeout(200);
+      eq((await calls('Workout.update')).filter((c) => c[2].test).length, 0, '운동 중인데 시험 알람으로 덮어씀');
+      await tab(p, 'workout');
+      await p.evaluate(() => openEditor('live')); await p.waitForTimeout(400);
+      await clear();
+      await p.locator('.page.in [data-e="finish"]').click(); await p.waitForTimeout(300);
+      await p.locator('#sheet-box [data-c="1"]').click(); await p.waitForTimeout(900);
+      assert((await calls('Workout.stop')).length, '운동을 마쳤는데 상단 알림을 안 내림');
+      if (await p.evaluate(() => pages.length)) { await p.evaluate(() => closePage(pages.length)); await p.waitForTimeout(400); }
+      await tab(p, 'settings'); await clear();
+      await p.click('[data-a="rest-test"]'); await p.waitForTimeout(200);
+      const t = (await calls('Workout.update')).pop();
+      assert(t && t[2].test && t[2].alarm, '알람 시험을 예약하지 않음');
+      const sec = (t[2].end - Date.now()) / 1000;
+      assert(sec > 3 && sec <= 5, '5초 뒤가 아님: ' + sec);
+      await p.waitForTimeout(5800);
+      await p.mouse.click(200, 120); await p.waitForTimeout(200);
+      assert((await calls('Workout.ack')).length && (await calls('Workout.stop')).length, '시험이 끝났는데 알림을 안 내림');
+    });
+    await check('안드로이드 앱 v4: 위젯 3종 데이터(날짜별 기록·루틴 4개·주간 목표) + 주간 목표 설정·운동 탭 카드', async () => {
+      await tab(p, 'settings');
+      await p.click('[data-a="wg-inc"]'); await p.waitForTimeout(150); await p.click('[data-a="wg-inc"]'); await p.waitForTimeout(150); await p.click('[data-a="wg-inc"]'); await p.waitForTimeout(200);
+      eq(await p.evaluate(() => data.settings.weekGoal), 3, '주간 목표 설정');
+      await tab(p, 'workout');
+      assert(await p.locator('.wk-goal').count(), '운동 탭에 이번 주 목표 카드가 없음');
+      eq(await p.locator('.wk-goal .wg-days span').count(), 7, '요일 7칸');
+      const n = await p.evaluate(() => { const ws = weekStart(Date.now()); return data.workouts.filter((w) => w.start >= ws).length; });
+      assert((await p.locator('.wk-goal').innerText()).includes(n >= 3 ? '목표 달성' : n + ' / 3'), '이번 주 진행 표시');
+      await clear();
+      await p.evaluate(() => { natHomeSent = ''; window.__natL['App.pause'](); }); await p.waitForTimeout(200);
+      const u = (await calls('Home.update'))[0][2];
+      eq(u.weekGoal, 3, '위젯에 주간 목표');
+      assert(/^\d{8}:\d+:\d+(,\d{8}:\d+:\d+)*$/.test(u.days), '날짜별 기록 모양: ' + u.days.slice(0, 40));
+      const exp = await p.evaluate(() => { const f = weekStart(Date.now()) - 16 * 7 * 86400000; return data.workouts.filter((w) => w.start >= f).length; });
+      eq(u.days.split(',').reduce((s, x) => s + Number(x.split(':')[2]), 0), exp, '최근 17주 운동 횟수 합');
+      assert(u.routines.length >= 1 && u.routines.length <= 4, '빠른 시작 루틴 개수');
+      eq(u.routines.filter((r) => r.next).length, 1, '다음 차례 표시는 하나');
+      eq(u.routines[0].id, await p.evaluate(() => nextRoutine().id), '다음 차례 루틴이 맨 위');
+      // 달력 위젯 → 기록 탭
+      await p.evaluate(() => window.__natL['App.appUrlOpen']({ url: 'exerciselog://history' })); await p.waitForTimeout(400);
+      eq(await p.evaluate(() => currentTab), 'history', '달력 위젯에서 기록 탭으로');
     });
     await ctx.close();
   }
