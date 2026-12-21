@@ -371,9 +371,14 @@ let BASE = '';
     await check('안드로이드 앱: 휴식 알림 켜기 → 권한 요청, 휴식 시작 → 폰 알람 예약, 건너뛰기 → 취소', async () => {
       await tab(p, 'settings');
       assert(await p.locator('[data-a="toggle"][data-k="keepAwake"]').count(), '"운동 중 화면 켜두기" 설정이 없음');
+      // 앱은 이 폰에만 따로 저장(기본 켜짐) — 동기화된 값(가상 기록은 꺼짐)을 따르지 않는다
+      assert(await p.locator('[data-a="rest-notify"].on').count(), '동기화된 값이 꺼져 있다고 앱의 알림도 꺼짐');
+      await p.click('[data-a="rest-notify"]'); await p.waitForTimeout(300);
+      eq(await p.evaluate(() => [restNotifyOn(), localStorage.getItem('el-native-restnotify')].join()), 'false,0', '끄기');
       await p.click('[data-a="rest-notify"]'); await p.waitForTimeout(300);
       assert((await calls('LocalNotifications.requestPermissions')).length, '알림 권한을 요청하지 않음');
-      eq(await p.evaluate(() => data.settings.restNotify), true, '알림 설정');
+      eq(await p.evaluate(() => restNotifyOn()), true, '알림 설정');
+      eq(await p.evaluate(() => data.settings.restNotify), false, '앱에서 켜도 동기화되는 값(웹앱 쪽)은 그대로');
       await p.evaluate(() => { data.settings.vibrate = true; save(); });
       await tab(p, 'workout'); await clear();
       await p.locator('[data-a="start-routine"]').first().click(); await p.waitForTimeout(400);
@@ -479,6 +484,8 @@ let BASE = '';
       const sc = await calls('Home.shortcuts');
       assert(sc.length && sc[0][2].items.length >= 2 && sc[0][2].items.length <= 4, '바로가기 개수');
       eq(sc[0][2].items[0].url, 'exerciselog://resume', '첫 바로가기 = 이어하기');
+      const nx = await p.evaluate(() => nextRoutine().id);
+      eq(sc[0][2].items[1].url, 'exerciselog://start?r=' + encodeURIComponent(nx), '둘째 바로가기 = 다음 차례 루틴');
       // 운동을 버리면 위젯 버튼은 다음 차례 루틴 시작으로
       await p.evaluate(() => { closePage(pages.length); });
       await p.waitForTimeout(400);
