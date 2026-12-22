@@ -42,6 +42,13 @@
         </provider>
         <receiver android:name=".RestReceiver" android:exported="false" />
         <receiver android:name=".WorkoutReceiver" android:exported="false" />
+        <!-- 폰을 다시 켰거나 앱을 업데이트했을 때 운동 중 알림·휴식 알람·위젯 복구 -->
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- 잠금화면에서 휴식 끝을 크게 띄우는 화면 -->
         <activity android:name=".RestEndActivity" android:exported="false" android:excludeFromRecents="true"
             android:launchMode="singleInstance" android:taskAffinity="" android:showWhenLocked="true" android:turnScreenOn="true"

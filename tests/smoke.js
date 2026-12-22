@@ -756,6 +756,60 @@ let BASE = '';
     await ctx.close();
   }
   if (FIX) {
+    // 새 앱(v6): 폰 안 자동 백업(LocalBackup) · 새 설치 파일(APK) 알림
+    const { ctx, p } = await newPage(browser, fixture, { label: '안드로이드-v6' });
+    page = p;
+    await ctx.route(/api\.github\.com\/repos\/o\/r\/releases\/tags\/android/, (r) => r.fulfill({ status: 200, contentType: 'application/json',
+      body: JSON.stringify({ name: '운동일지 안드로이드 앱 (빌드 42)', html_url: 'https://github.com/o/r/releases/tag/android' }) }));
+    await p.addInitScript(() => {
+      window.__nat = []; window.__natL = {};
+      window.__natR = { 'RestTimer.state': { v: 6, actAt: 0 }, 'RestTimer.getSound': { kind: 'default', insistent: false, title: '' },
+        'Workout.state': { v: 6, on: false, seq: 0, end: 0, total: 0, q: [] }, 'App.getInfo': { build: '40', version: '1.0.40' },
+        'LocalBackup.save': { ok: true, where: '다운로드/운동일지' },
+        'LocalNotifications.checkPermissions': { display: 'granted' }, 'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' } };
+      window.Capacitor = { isNativePlatform: () => true, addListener: (pl, ev, cb) => { window.__natL[pl + '.' + ev] = cb; }, nativePromise: (pl, m, o) => {
+        window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
+        return Promise.resolve(window.__natR[pl + '.' + m] || {});
+      } };
+    });
+    await p.reload(); await p.waitForTimeout(800);
+    const calls = (f) => p.evaluate((f) => window.__nat.filter((c) => (c[0] + '.' + c[1]) === f), f);
+    await check('안드로이드 앱 v6: 앱을 나갈 때 폰에 그날 백업 (바뀐 게 없으면 다시 안 씀), 지금 저장 버튼', async () => {
+      await p.evaluate(() => { window.__nat = []; window.__natL['App.pause'](); }); await p.waitForTimeout(200);
+      let sv = await calls('LocalBackup.save');
+      eq(sv.length, 1, '앱을 나갈 때 폰에 백업하지 않음');
+      assert(/^운동일지-백업-\d{4}-\d{2}-\d{2}\.json$/.test(sv[0][2].name), '파일 이름: ' + sv[0][2].name);
+      eq(sv[0][2].keep, 14, '보관 개수');
+      eq(JSON.parse(sv[0][2].content).workouts.length, fixture.workouts.length, '백업 내용 = 전체 기록');
+      await p.evaluate(() => { window.__nat = []; window.__natL['App.pause'](); }); await p.waitForTimeout(200);
+      eq((await calls('LocalBackup.save')).length, 0, '바뀐 게 없는데 또 씀');
+      await p.evaluate(() => { data.settings.rest = 95; window.__nat = []; window.__natL['App.pause'](); }); await p.waitForTimeout(200);
+      eq((await calls('LocalBackup.save')).length, 1, '바뀌었는데 안 씀');
+      await tab(p, 'settings');
+      assert(await p.locator('[data-a="localbk"].on').count(), '폰에 자동 백업 스위치가 없음');
+      assert((await p.locator('[data-a="localbk"]').locator('xpath=..').innerText()).includes('마지막'), '마지막 백업 시각이 안 보임');
+      await p.click('[data-a="localbk"]'); await p.waitForTimeout(150);
+      await p.evaluate(() => { data.settings.rest = 100; window.__nat = []; window.__natL['App.pause'](); }); await p.waitForTimeout(200);
+      eq((await calls('LocalBackup.save')).length, 0, '꺼 뒀는데 씀');
+      await p.click('[data-a="localbk-now"]'); await p.waitForTimeout(250);
+      eq((await calls('LocalBackup.save')).length, 1, '지금 저장 버튼');
+      await p.click('[data-a="localbk"]'); await p.waitForTimeout(150);
+    });
+    await check('안드로이드 앱 v6: 새 설치 파일(빌드 번호가 더 큼)이 있으면 설정 맨 위에 알림, 같으면 안 띄움', async () => {
+      await p.evaluate(() => { localStorage.setItem('wt-github-cfg', JSON.stringify({ owner: 'o', repo: 'r', branch: 'main', token: 'x' })); localStorage.removeItem('el-apk-check'); });
+      const r = await p.evaluate(() => natCheckApk(true));
+      eq(r && r.n, 42, '릴리스 빌드 번호');
+      await tab(p, 'workout'); await tab(p, 'settings');
+      assert((await p.locator('.apk-new').innerText()).includes('빌드 40 → 새 빌드 42'), '새 설치 파일 알림이 없음');
+      assert(await p.locator('[data-a="apk-get"]').count(), '받기 버튼이 없음');
+      await p.evaluate(() => { window.__natR['App.getInfo'] = { build: '42' }; });
+      await p.evaluate(() => natCheckApk()); await tab(p, 'workout'); await tab(p, 'settings');
+      eq(await p.locator('.apk-new').count(), 0, '같은 빌드인데 알림이 뜸');
+      await p.evaluate(() => { localStorage.removeItem('wt-github-cfg'); });
+    });
+    await ctx.close();
+  }
+  if (FIX) {
     const fx = JSON.parse(JSON.stringify(fixture)); fx.settings.restNotify = true; fx.settings.sound = true;
     const { ctx, p } = await newPage(browser, fx, { label: '안드로이드-권한' });
     page = p;

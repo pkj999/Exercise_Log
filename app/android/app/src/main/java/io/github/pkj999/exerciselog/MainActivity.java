@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HomePlugin.class);
         registerPlugin(BackupPlugin.class);
         registerPlugin(WorkoutPlugin.class);
+        registerPlugin(LocalBackupPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

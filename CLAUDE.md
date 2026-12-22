@@ -45,6 +45,9 @@
     `QuickStartWidget`·`CalendarWidget` 3종, 데이터는 `Home.update`의 `days`·`routines`·`weekGoal`·`streak`.
   - ver.36~(v:5, `natV5`): 휴식 끝 알림에 full-screen intent(`RestEndActivity`, 잠금화면에서 화면 켜고 [30초 더 쉬기]/[앱 열기]/[닫기]).
     웹 설정 '잠금화면에서 크게 띄우기'(폰에만 저장 `el-native-full`) → update의 `full`.
+  - ver.37~(v:6, `natV6`): 폰 안 자동 백업 `LocalBackup.save`(다운로드/운동일지, 하루 하나·14개 보관, 앱을 나갈 때 `natLocalBackup`),
+    재부팅·앱 업데이트 후 복구 `BootReceiver`. 새 APK 알림 `natCheckApk`: 기록 저장소 릴리스 제목의 "(빌드 N)"과 `App.getInfo().build`
+    (= CI의 GITHUB_RUN_NUMBER)를 비교 — 빌드 워크플로의 릴리스 제목 형식을 바꾸면 이것도 고칠 것.
   - 로컬에서 자바 문법·타입 점검: Android SDK가 막혀 있어도 Robolectric `android-all` jar(Maven Central)와 Capacitor·AndroidX 가짜 클래스로
     `javac` 할 수 있다(AndroidX는 maven.google.com이 막혀 새 코드는 프레임워크 `Notification.Builder`를 씀). 최종 확인은 CI 빌드.
   - 주의: 휴식이 끝났을 때 웹 쪽에서 `RestTimer.stop`을 부르면 방금 울린 알람이 지워진다(앱 화면 코드는 화면이 꺼져도 돈다).
