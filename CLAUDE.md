@@ -43,6 +43,8 @@
     (`markSetDone` 공용). 웹이 seq를 보기 전(`seen < seq`)에 보낸 update는 휴식·세트 목록을 덮어쓰지 않는다. 휴식 끝 소리는 서비스 타이머(+wakelock)와
     알람 시계 중 먼저 온 쪽이 `AlarmPlayer`로 직접 낸다(채널 `rest_alert`는 소리 없음). 위젯은 `SummaryWidget`(이번 주/운동 중 리모컨)·
     `QuickStartWidget`·`CalendarWidget` 3종, 데이터는 `Home.update`의 `days`·`routines`·`weekGoal`·`streak`.
+  - ver.36~(v:5, `natV5`): 휴식 끝 알림에 full-screen intent(`RestEndActivity`, 잠금화면에서 화면 켜고 [30초 더 쉬기]/[앱 열기]/[닫기]).
+    웹 설정 '잠금화면에서 크게 띄우기'(폰에만 저장 `el-native-full`) → update의 `full`.
   - 로컬에서 자바 문법·타입 점검: Android SDK가 막혀 있어도 Robolectric `android-all` jar(Maven Central)와 Capacitor·AndroidX 가짜 클래스로
     `javac` 할 수 있다(AndroidX는 maven.google.com이 막혀 새 코드는 프레임워크 `Notification.Builder`를 씀). 최종 확인은 CI 빌드.
   - 주의: 휴식이 끝났을 때 웹 쪽에서 `RestTimer.stop`을 부르면 방금 울린 알람이 지워진다(앱 화면 코드는 화면이 꺼져도 돈다).

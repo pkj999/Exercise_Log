@@ -108,7 +108,8 @@ public class WorkoutCore {
                 s.put("alarm", in.optBoolean("alarm", true));
                 s.put("ongoing", in.optBoolean("ongoing", true));
                 s.put("endBody", in.optString("endBody", "다음 세트를 시작하세요"));
-                s.put("test", in.optBoolean("test", false));   // 설정의 '알람 시험' — 위젯은 운동 중으로 바꾸지 않는다
+                s.put("test", in.optBoolean("test", false));
+                s.put("full", in.optBoolean("full", true));   // 잠금화면에서 휴식 끝을 크게 (RestEndActivity)   // 설정의 '알람 시험' — 위젯은 운동 중으로 바꾸지 않는다
                 if (in.optInt("seen", 0) >= seq) {
                     long end = in.optLong("end", 0);
                     if (end <= now || end == s.optLong("firedEnd", -1)) end = 0;
@@ -268,6 +269,12 @@ public class WorkoutCore {
             if (insist) b.addAction(act("소리 끄기", broadcast(c, A_HUSH)));
             PendingIntent open = openApp(c, "exerciselog://resume", 7010);
             if (open != null) b.setContentIntent(open);
+            if (s.optBoolean("full", true)) {
+                // 잠금화면이면 화면을 켜고 크게, 폰을 쓰는 중이면 배너로 (안드로이드가 고른다). 권한이 없으면 그냥 알림
+                Intent fi = new Intent(c, RestEndActivity.class).putExtra("next", next != null ? next : "")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
+                b.setFullScreenIntent(PendingIntent.getActivity(c, 7013, fi, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT), true);
+            }
             try {
                 RestReceiver.nm(c).notify(ID_END, b.build());
             } catch (SecurityException e) {

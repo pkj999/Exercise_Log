@@ -240,6 +240,42 @@ let BASE = '';
         const b = await tg.boundingBox();
         assert(b.width < 40 && b.height <= 24, '슈퍼세트 표시 크기가 이상함: ' + Math.round(b.width) + '×' + Math.round(b.height));
       });
+      await check('설정: 부위별 목표·헬스장 이동일은 접혀 있고, 펼친 채로 스테퍼를 눌러도 계속 펼쳐짐', async () => {
+        await tab(p, 'settings');
+        const f = p.locator('details[data-fold="targets"]');
+        eq(await f.evaluate((d) => d.open), false, '처음엔 접혀 있어야 함');
+        assert((await f.locator('summary').innerText()).includes('부위'), '접힌 제목에 요약이 없음');
+        await f.locator('summary').click(); await p.waitForTimeout(150);
+        const before = await p.evaluate(() => data.settings.setTargets['가슴']);
+        await p.locator('[data-a="tg-inc"][data-m="가슴"]').click(); await p.waitForTimeout(200);
+        eq(await p.evaluate(() => data.settings.setTargets['가슴']), before + 1, '목표 세트 늘리기');
+        eq(await p.locator('details[data-fold="targets"]').evaluate((d) => d.open), true, '다시 그린 뒤 접혀 버림');
+        await p.locator('[data-a="tg-dec"][data-m="가슴"]').click(); await p.waitForTimeout(200);
+        await p.locator('details[data-fold="targets"] summary').click(); await p.waitForTimeout(150);
+      });
+      await check('통계: 진행 중인 주는 부족 대신 "남음"과 페이스 선, 지난 주는 "부족"', async () => {
+        await tab(p, 'history');
+        await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(200);
+        const txt = await p.evaluate(() => { weekCursor = weekStart(Date.now()); return muscleSetsHtml(); });
+        assert(!/세트 부족/.test(txt), '이번 주인데 부족으로 표시');
+        const past = await p.evaluate(() => { const t = data.settings.setTargets; const o = Object.assign({}, t); MUSCLES.forEach((m) => { t[m] = 99; }); weekCursor = weekStart(Date.now()) - 7 * 86400000; const h = muscleSetsHtml(); data.settings.setTargets = o; weekCursor = null; return h; });
+        assert(/세트 부족/.test(past), '지난 주의 모자람이 부족으로 안 보임');
+        const pace = await p.evaluate(() => { const realNow = Date.now; const ws = weekStart(realNow()); Date.now = () => ws + 5 * 86400000 + 3600000; const t = data.settings.setTargets; const o = Object.assign({}, t); MUSCLES.forEach((m) => { t[m] = 99; }); weekCursor = ws; const h = muscleSetsHtml(); data.settings.setTargets = o; weekCursor = null; Date.now = realNow; return h; });
+        assert(/ms-pace/.test(pace) && /ms-state lack/.test(pace), '토요일인데 페이스 선·뒤처짐 표시가 없음');
+        await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
+      });
+      await check('운동 탭: 주간 목표가 있으면 연속 안내는 목표 카드 안에만', async () => {
+        await p.evaluate(() => { data.settings.weekGoal = 3; save(); });
+        await tab(p, 'settings'); await tab(p, 'workout');
+        assert(await p.locator('.wk-goal').count(), '목표 카드가 없음');
+        const st = await p.evaluate(() => weekStreak());
+        if (st.cur && !st.thisWeek) {
+          eq(await p.locator('.streak-hint').count(), 0, '연속 안내가 카드 밖에도 있음');
+          assert(await p.locator('.wk-goal .wg-note').count(), '목표 카드에 연속 안내가 없음');
+        } else eq(await p.locator('.streak-hint').count(), 0, '연속 안내가 카드 밖에 있음');
+        await p.evaluate(() => { data.settings.weekGoal = 0; save(); });
+        await tab(p, 'settings'); await tab(p, 'workout');
+      });
       await check('설정 탭 하단 버전 표시가 APP_VERSION·APP_BUILD_DATE와 같음', async () => {
         await tab(p, 'settings');
         const v = await p.evaluate(() => ({ v: APP_VERSION, d: APP_BUILD_DATE, text: document.body.innerText }));
@@ -666,6 +702,14 @@ let BASE = '';
       eq(await p.evaluate(() => localStorage.getItem('el-native-ongoing')), '0', '이 폰에만 저장');
       eq((await lastUpd())[2].ongoing, false, '끈 것을 폰에 알리지 않음');
       await p.click('[data-a="ongoing"]'); await p.waitForTimeout(300);
+      eq(await p.locator('[data-a="fullscreen"]').count(), 0, 'v4 설치본엔 잠금화면 큰 화면 스위치가 없어야 함');
+      // v5 설치본: 잠금화면 큰 화면 스위치
+      await p.evaluate(() => { natV5 = true; refreshTab(); }); await p.waitForTimeout(150);
+      assert(await p.locator('[data-a="fullscreen"].on').count(), '잠금화면 큰 화면 스위치가 없음(기본 켜짐)');
+      await clear(); await p.click('[data-a="fullscreen"]'); await p.waitForTimeout(300);
+      eq(await p.evaluate(() => localStorage.getItem('el-native-full')), '0', '이 폰에만 저장');
+      eq((await lastUpd())[2].full, false, '끈 것을 폰에 알리지 않음');
+      await p.click('[data-a="fullscreen"]'); await p.waitForTimeout(300);
       await clear();
       await p.click('[data-a="rest-test"]'); await p.waitForTimeout(200);
       eq((await calls('Workout.update')).filter((c) => c[2].test).length, 0, '운동 중인데 시험 알람으로 덮어씀');
