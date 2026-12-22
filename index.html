@@ -202,6 +202,7 @@ svg { flex-shrink: 0; }
 .fold-sum small { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--muted); }
 .fold-sum svg { color: var(--muted); transition: transform .2s; flex-shrink: 0; }
 .fold[open] .fold-sum svg { transform: rotate(180deg); }
+.apk-new { display: flex; align-items: center; gap: 12px; padding: 14px 16px; margin-bottom: 14px; background: var(--accent-soft); }
 .wg-note { margin: 10px 0 0; font-size: 12.5px; color: var(--warm); }
 .wg-days span { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: var(--muted); background: var(--card-2); }
 .wg-days span.on { background: var(--accent-fill); color: var(--on-accent); font-weight: 700; }
@@ -560,7 +561,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 36;
+var APP_VERSION = 37;
 var APP_BUILD_DATE = '2026-12-22';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -2542,7 +2543,7 @@ function nat(plugin, method, opts) {
   if (!isNative()) return Promise.resolve(null);
   try { return Promise.resolve(Capacitor.nativePromise(plugin, method, opts || {})).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); }
 }
-var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false, natV2 = false, natV3 = false, natV4 = false, natV5 = false;
+var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false, natV2 = false, natV3 = false, natV4 = false, natV5 = false, natV6 = false;
 var natSound = null;   // 휴식 끝 소리 설정 {kind, title, insistent} — 폰(앱)에만 저장, 새 앱(v3)에서만
 function natInit() {
   if (!isNative() || natReady) return;
@@ -2550,10 +2551,10 @@ function natInit() {
   nat('LocalNotifications', 'createChannel', { id: 'rest', name: '휴식 끝 알림', description: '휴식 타이머가 끝나면 알려줘요', importance: 5, visibility: 1, vibration: true });
   // 새 앱(RestTimer v2)은 알람 시계 방식 + 알림 버튼을 직접 처리 — 예전 설치본이면 LocalNotifications로 예약
   nat('RestTimer', 'state').then(function (r) {
-    natV2 = !!(r && r.v >= 2); natV3 = !!(r && r.v >= 3); natV4 = !!(r && r.v >= 4); natV5 = !!(r && r.v >= 5); natApplyAction(r);
+    natV2 = !!(r && r.v >= 2); natV3 = !!(r && r.v >= 3); natV4 = !!(r && r.v >= 4); natV5 = !!(r && r.v >= 5); natV6 = !!(r && r.v >= 6); natApplyAction(r);
     if (natV4) nat('Workout', 'state').then(function (w) { natWoOn = !!(w && w.on); natWorkoutApply(w); natWorkoutSync(true); });
     if (natV3) nat('RestTimer', 'getSound').then(function (x) { if (x) { natSound = x; if (currentTab === 'settings' && !pages.length) refreshTab(); } });
-  }).then(natCheckExact).then(natEnsurePerm);
+  }).then(natCheckExact).then(natEnsurePerm).then(function () { natCheckApk(); });
   // 앱을 나갈 때(홈 버튼·다른 앱): 홈 화면 위젯·바로가기를 지금 상태로, 못 올린 변경은 자동 백업에 맡긴다
   try { Capacitor.addListener('App', 'pause', natLeave); } catch (e) {}
   // 위젯·바로가기로 앱을 열면 그 동작(루틴 시작·이어하기)을 바로 한다
@@ -2892,6 +2893,55 @@ function natLeave() {
   if (!isNative()) return;
   natHomeUpdate();
   if (store.hasPending()) natQueueBackup();
+  natLocalBackup();
+}
+// ---- 폰 안 자동 백업 (새 앱 v6): 앱을 나갈 때 다운로드/운동일지 폴더에 그날 백업을 남긴다(바뀐 게 있을 때만, 최근 14일 보관) ----
+var LB_KEY = 'el-localbk-on', LB_LAST = 'el-localbk-last';
+function localBkOn() { var v = null; try { v = localStorage.getItem(LB_KEY); } catch (e) {} return v !== '0'; }
+function localBkLast() { try { return JSON.parse(localStorage.getItem(LB_LAST) || 'null'); } catch (e) { return null; } }
+function natLocalBackup(force) {
+  if (!isNative() || !natV6 || (!force && !localBkOn())) return Promise.resolve(false);
+  var json = JSON.stringify(data, null, 1), day = fmtDate(new Date()), h = strHash(json), last = localBkLast();
+  if (!force && last && last.d === day && last.h === h) return Promise.resolve(false);
+  return nat('LocalBackup', 'save', { name: '운동일지-백업-' + day + '.json', content: json, keep: 14 }).then(function (r) {
+    if (!r || !r.ok) { if (force) toast('폰에 백업 파일을 쓰지 못했어요'); return false; }
+    try { localStorage.setItem(LB_LAST, JSON.stringify({ d: day, h: h, at: Date.now(), where: r.where || '' })); } catch (e) {}
+    if (force) { toast('폰의 ' + (r.where || '다운로드/운동일지') + ' 폴더에 저장했어요', 3500); refreshTab(); }
+    return true;
+  });
+}
+// ---- 새 설치 파일(APK) 알림: GitHub에 연결돼 있으면 기록 저장소의 'android' 릴리스 빌드 번호를 지금 설치본과 비교 (6시간에 한 번) ----
+var APK_KEY = 'el-apk-check', natApk = null;
+function natCheckApk(force) {
+  if (!isNative()) return Promise.resolve(null);
+  var cfg = getGhConfig(), c = null;
+  try { c = JSON.parse(localStorage.getItem(APK_KEY) || 'null'); } catch (e) {}
+  return nat('App', 'getInfo').then(function (info) {
+    var mine = parseInt(info && info.build, 10) || 0;
+    function decide(c) {
+      natApk = c && c.n > mine && mine > 0 ? { n: c.n, mine: mine, url: c.url } : null;
+      if (natApk && c.told !== c.n) {
+        c.told = c.n; try { localStorage.setItem(APK_KEY, JSON.stringify(c)); } catch (e) {}
+        toast('새 앱 설치 파일이 있어요 (빌드 ' + c.n + ')', 5000, { label: '받기', fn: natGetApk });
+      }
+      if (currentTab === 'settings' && !pages.length) refreshTab();
+      return natApk;
+    }
+    if (!cfg || !cfg.token || (!force && c && Date.now() - c.at < 6 * 3600000)) return decide(c);
+    return fetch('https://api.github.com/repos/' + cfg.owner + '/' + cfg.repo + '/releases/tags/android', {
+      headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json' }, cache: 'no-store'
+    }).then(function (res) { return res.ok ? res.json() : null; }).then(function (rel) {
+      var m = rel && /빌드\s*(\d+)/.exec(rel.name || '');
+      var nc = { at: Date.now(), n: m ? parseInt(m[1], 10) : 0, url: rel ? rel.html_url : '', told: c ? c.told : 0 };
+      try { localStorage.setItem(APK_KEY, JSON.stringify(nc)); } catch (e) {}
+      return decide(nc);
+    }).catch(function () { return decide(c); });
+  });
+}
+// 받기: 폰 브라우저로 릴리스 페이지를 연다 (앱 밖 주소는 Capacitor가 바깥 브라우저로 넘긴다)
+function natGetApk() {
+  if (!natApk || !natApk.url) return;
+  var a = document.createElement('a'); a.href = natApk.url; document.body.appendChild(a); a.click(); a.remove();
 }
 function natHaptic(kind) {
   if (!isNative() || !data.settings.vibrate) return;
@@ -4148,7 +4198,7 @@ var HELP = [
     '안드로이드 앱에서 헬스장처럼 인터넷이 끊긴 곳에서 기록하고 앱을 닫아도, 나중에 인터넷이 연결되면 **폰이 알아서 GitHub에 올려요**(그 사이 다른 기기에서 저장했으면 다음에 앱을 열 때 합쳐요).'
   ]],
   ['이렇게 쓰면 좋아요', '하루 흐름 예시', [
-    '운동 전: 루틴을 시작하고 각 종목의 **다음 목표 줄**을 훑어봐요. 무게를 올릴 종목은 목표 줄을 눌러 한 번에 채워요.',
+    '운동 전: 루틴을 시작하고 각 종목의 **다음 목표 줄**을 훑어봐요. 무게를 올릴 종목은 목표 줄을 눌러 한 번에 채워요. 또 하루 한 번 **폰의 다운로드/운동일지 폴더**에도 백업 파일을 남겨요(최근 14일, 설정 → 데이터). 새 설치 파일이 나오면 설정 맨 위에 **새 앱 설치 파일이 있어요**가 떠요.',
     '운동 중: 하고 나서 ✓, 다르게 했으면 숫자만 고치고 ✓. 컨디션 메모는 세트 메모나 운동 메모에 남겨요.',
     '운동 후: 기록 탭 통계에서 이번 주 **부위별 세트**가 목표에 맞는지 확인해요. 모자란 부위는 다음 운동에 세트를 더해요.',
     '한 달에 한 번: 주요 종목 상세에서 **그래프 추세**와 **과부하 타이밍** 표시를 확인하고, 정체된 종목은 목표 범위나 종목 구성을 바꿔요.'
@@ -4434,7 +4484,7 @@ document.addEventListener('toggle', function (e) {
 }, true);
 function settingsTabHtml() {
   var s = data.settings, cfg = getGhConfig();
-  var h = '<h2 class="sec-title">화면</h2><div class="card"><div class="row"><span>테마</span><div class="seg">' +
+  var h = (natApk ? '<div class="card apk-new"><span class="list-main"><b>새 앱 설치 파일이 있어요</b><small>지금 빌드 ' + natApk.mine + ' → 새 빌드 ' + natApk.n + ' · 지우지 말고 덮어 설치하세요</small></span><button class="btn btn-primary btn-sm" data-a="apk-get">받기</button></div>' : '') + '<h2 class="sec-title">화면</h2><div class="card"><div class="row"><span>테마</span><div class="seg">' +
     [['auto', '자동'], ['light', '라이트'], ['dark', '다크']].map(function (t) {
       return '<button class="' + (s.theme === t[0] ? 'on' : '') + '" data-a="theme" data-v="' + t[0] + '">' + t[1] + '</button>';
     }).join('') + '</div></div></div>';
@@ -4485,7 +4535,11 @@ function settingsTabHtml() {
       '<p class="sheet-note" id="gh-msg" hidden></p><button class="btn btn-primary btn-block" data-a="gh-connect">연결</button>';
   }
   h += '</div>';
-  h += '<h2 class="sec-title">데이터</h2><div class="card">' +
+  var lb = localBkLast();
+  var lbRow = isNative() && natV6 ? '<div class="row"><span class="list-main"><span class="row-label">폰에 자동 백업</span><small>앱을 나갈 때 다운로드/운동일지 폴더에 하루 하나씩 · 최근 14일 보관' +
+    (lb ? ' · 마지막 ' + fmtKoDate(lb.at) + ' ' + new Date(lb.at).toTimeString().slice(0, 5) : '') + '</small></span><button class="switch' + (localBkOn() ? ' on' : '') + '" data-a="localbk" aria-label="폰에 자동 백업"></button></div>' +
+    '<div class="row"><span class="list-main"><span class="row-label">지금 폰에 백업</span><small>백업 불러오기로 그대로 되살릴 수 있는 파일이에요</small></span><button class="btn btn-secondary btn-sm" data-a="localbk-now">저장</button></div>' : '';
+  h += '<h2 class="sec-title">데이터</h2><div class="card">' + lbRow +
     '<div class="row"><span class="list-main"><b>저장 위치</b><small>' + (store.mode === 'github' ? 'GitHub' : store.mode === 'claude' ? 'Claude 앱 저장소' : '이 기기 (브라우저)') + ' · 운동 ' + data.workouts.length + '회 · 종목 ' + data.exercises.length + '개 · 루틴 ' + data.routines.length + '개</small></span></div>' +
     '<div class="btn-row"><button class="btn btn-secondary" data-a="export">백업 파일 저장</button><button class="btn btn-secondary" data-a="import">백업 불러오기</button></div>' +
     (store.mode === 'github' ? '<button class="quiet-link" data-a="versions">' + icon('history', 15) + '예전 버전에서 되돌리기' + icon('right', 14) + '</button>' : '') +
@@ -4707,6 +4761,9 @@ $('view').addEventListener('click', function (e) {
     case 'rest-insist': natToggleInsist(); break;
     case 'ongoing': toggleOngoing(); break;
     case 'fullscreen': toggleFull(); break;
+    case 'localbk': try { localStorage.setItem(LB_KEY, localBkOn() ? '0' : '1'); } catch (e) {} refreshTab(); break;
+    case 'localbk-now': natLocalBackup(true); break;
+    case 'apk-get': natGetApk(); break;
     case 'wg-dec': case 'wg-inc':
       data.settings.weekGoal = Math.max(0, Math.min(7, (data.settings.weekGoal || 0) + (act === 'wg-inc' ? 1 : -1))); save(); refreshTab(); break;
     case 'gym-add':
