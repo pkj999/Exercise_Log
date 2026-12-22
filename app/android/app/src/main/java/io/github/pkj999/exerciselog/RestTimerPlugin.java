@@ -65,7 +65,7 @@ public class RestTimerPlugin extends Plugin {
     static JSObject stateOf(Context c) {
         SharedPreferences p = RestReceiver.prefs(c);
         JSObject r = new JSObject();
-        r.put("v", 4);   // 4: Workout 플러그인(운동 중 상단 알림·직접 울리는 휴식 끝)도 있음
+        r.put("v", 5);   // 4: Workout 플러그인(운동 중 상단 알림·직접 울리는 휴식 끝) · 5: 잠금화면 휴식 끝 큰 화면
         r.put("end", p.getLong("end", 0));
         r.put("actAt", p.getLong("actAt", 0));
         r.put("actEnd", p.getLong("actEnd", 0));
