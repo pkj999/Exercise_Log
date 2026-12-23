@@ -1,0 +1,28 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <!-- 폰 쪽 자바 코드(운동 상태·휴식 끝·재부팅 복구·폰 안 백업)를 안드로이드 기기 없이 Robolectric으로 실행하는 점검.
+       실행: app/android/native-test/run.sh  (Maven Central만 있으면 됨 · google 저장소 불필요) -->
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>io.github.pkj999.exerciselog</groupId><artifactId>native-test</artifactId><version>1</version>
+  <properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+  <dependencies>
+    <dependency><groupId>org.robolectric</groupId><artifactId>android-all</artifactId><version>16-robolectric-13921718</version><scope>provided</scope></dependency>
+    <dependency><groupId>org.robolectric</groupId><artifactId>robolectric</artifactId><version>4.18.1</version><scope>test</scope>
+      <!-- androidx.test는 google 저장소에만 있어 빼고, 쓰는 부분만 src/test/java/androidx 에 흉내 -->
+      <exclusions><exclusion><groupId>androidx.test</groupId><artifactId>*</artifactId></exclusion><exclusion><groupId>androidx.test.espresso</groupId><artifactId>*</artifactId></exclusion><exclusion><groupId>androidx.test.ext</groupId><artifactId>*</artifactId></exclusion></exclusions></dependency>
+    <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency>
+  </dependencies>
+  <build>
+    <!-- 앱 코드를 그대로 쓰되, Capacitor·AndroidX가 꼭 필요한 파일(MainActivity·RestTimerPlugin·BackupJob·BackupPlugin)은 빼고 stubs/의 흉내로 대신 -->
+    <sourceDirectory>target/app-src</sourceDirectory>   <!-- run.sh가 ../app/src/main/java 를 복사(아래 4개 빼고) -->
+    <plugins>
+      <plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.0</version>
+        <executions><execution><id>stubs</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals>
+          <configuration><sources><source>stubs</source><source>target/gen</source></sources></configuration></execution></executions></plugin>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version>
+        <configuration><trimStackTrace>false</trimStackTrace>
+          <argLine>--add-opens java.base/java.io=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED -Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8 -Dstdout.encoding=UTF-8</argLine>
+          <environmentVariables><LANG>C.UTF-8</LANG><LC_ALL>C.UTF-8</LC_ALL></environmentVariables></configuration></plugin>
+    </plugins>
+  </build>
+</project>
