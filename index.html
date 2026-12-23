@@ -569,7 +569,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 39;
+var APP_VERSION = 40;
 var APP_BUILD_DATE = '2026-12-23';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -963,6 +963,8 @@ function ssInfo(blocks, i) {
   return { on: true, first: !same(i - 1), last: !same(i + 1), label: String.fromCharCode(64 + Math.min(n, 26)) };
 }
 // 블록 복사(저장용) — ss는 있을 때만
+// 그날만의 세트 메모(보조 받음 등)는 루틴·다시 하기로 넘기지 않는다
+function planSet(x) { var c = cleanSet(x); delete c.m; return c; }
 function blockCopy(b, sets) {
   var o = { exId: b.exId, note: (b.note || '').trim(), rest: b.rest, sets: sets };
   if (b.ss) o.ss = b.ss;
@@ -1825,7 +1827,7 @@ function defaultWorkoutName(ms) {
 }
 // usePrev: 루틴으로 시작할 때 각 세트 값을 그 종목의 지난 기록(같은 순번 세트)으로 채운다 —
 // 루틴에 적어둔 무게가 예전 값이어도 지난번에 한 무게부터 바로 시작할 수 있게. 세트 종류(W/D/F)는 루틴을 따른다.
-function liveBlocksFrom(blocks, usePrev) {
+function liveBlocksFrom(blocks, usePrev, dropMemo) {
   return (blocks || []).map(function (b) {
     var sets = b.sets.length ? b.sets : [{ t: 'n' }];
     var prev = usePrev ? previousSets(b.exId, Date.now(), '') : null;
@@ -1833,7 +1835,7 @@ function liveBlocksFrom(blocks, usePrev) {
     return {
       exId: b.exId, note: b.note || '', rest: b.rest, ss: b.ss || '',
       sets: sets.map(function (s, i) {
-        var c = cleanSet(s);
+        var c = dropMemo ? planSet(s) : cleanSet(s);
         var p = prevFor(prev, sets, i);
         if (p) ['w', 'r', 's', 'd'].forEach(function (k) { if (p[k] != null) c[k] = p[k]; else delete c[k]; });
         c.done = false;
@@ -1848,7 +1850,7 @@ function startWorkout(routine, blocks, name) {
     active = {
       id: uid(), name: name || (routine ? routine.name : defaultWorkoutName()),
       routineId: routine ? routine.id : '', start: Date.now(), note: '',
-      exercises: liveBlocksFrom(routine ? routine.exercises : blocks, !!routine && data.settings.prefillPrev),
+      exercises: liveBlocksFrom(routine ? routine.exercises : blocks, !!routine && data.settings.prefillPrev, !routine),
       restEnd: 0, restTotal: 0
     };
     saveActive();
@@ -2217,8 +2219,11 @@ function bindEditor(el, ed, page) {
         break;
       case 'add-set':
         var last = c.b.sets[c.b.sets.length - 1];
-        var ns = { t: last && last.t !== 'w' ? last.t : 'n' };
-        if (last) ['w', 'r', 's', 'd'].forEach(function (k) { if (last[k] != null) ns[k] = last[k]; });
+        // 워밍업만 있으면 워밍업 무게를 본세트로 베끼지 않는다 — 마지막 본세트 값을 쓰고, 없으면 빈 칸(회색 지난 기록)
+        var src = null;
+        for (var q = c.b.sets.length - 1; q >= 0 && !src; q--) if (c.b.sets[q].t !== 'w') src = c.b.sets[q];
+        var ns = { t: src ? src.t : 'n' };
+        if (src) ['w', 'r', 's', 'd'].forEach(function (k) { if (src[k] != null) ns[k] = src[k]; });
         if (ed.mode === 'live') ns.done = false;
         c.b.sets.push(ns);
         changed(); rerender();
@@ -2286,13 +2291,41 @@ function newBlock(exId, ed) {
   var sets = [];
   for (var i = 0; i < n; i++) {
     var s = { t: prev ? prev[i].t : 'n' };
-    if (ed.mode === 'routine' && prev) ['w', 'r', 's', 'd'].forEach(function (k) { if (prev[i][k] != null) s[k] = prev[i][k]; });
+    // 루틴 편집, 또는 운동 중 '지난 기록으로 채우기'가 켜져 있으면 지난 값으로 (루틴으로 시작할 때·종목 교체와 같게)
+    var fillNew = prev && (ed.mode === 'routine' || (ed.mode === 'live' && data.settings.prefillPrev && !prev.oldGym));
+    if (fillNew) ['w', 'r', 's', 'd'].forEach(function (k) { if (prev[i][k] != null) s[k] = prev[i][k]; });
     if (ed.mode === 'live') s.done = false;
     sets.push(s);
   }
   return { exId: exId, note: '', rest: null, sets: sets };
 }
 
+// 종목 교체: 예전 종목의 무게·횟수·세트 메모·종목 메모를 새 종목에 남기지 않는다.
+// 세트 수(워밍업/본세트 구분)는 유지하고 값은 새 종목 기준으로 — 운동 중엔 '지난 기록으로 채우기' 설정을 따르고,
+// 루틴 편집에선 지난 기록 값을, 지난 운동 편집에선 빈 칸(회색 지난 기록 표시)으로.
+// 운동 중에 이미 완료한 세트가 있으면 그 세트는 원래 종목으로 남기고, 남은 세트만 새 종목으로 바로 아래에 만든다.
+function swapExercise(list, bi, newId, ed) {
+  var b = list[bi];
+  if (!b || b.exId === newId) return;
+  var live = ed.mode === 'live';
+  var done = live ? b.sets.filter(function (x) { return x.done; }) : [];
+  var rest = live ? b.sets.filter(function (x) { return !x.done; }) : b.sets;
+  if (!rest.length) rest = [{ t: 'n' }];
+  var sameType = exType(newId) === exType(b.exId);
+  var shape = rest.map(function (x) { return { t: sameType || exType(newId) === 'wr' ? (x.t || 'n') : 'n' }; });
+  var prev = previousSets(newId, ed.mode === 'routine' ? Infinity : ed.obj.start, ed.obj.id);
+  var fill = prev && !prev.oldGym && (ed.mode === 'routine' || (live && data.settings.prefillPrev));
+  var sets = shape.map(function (x, i) {
+    var p = fill ? prevFor(prev, shape, i) : null;
+    if (p) ['w', 'r', 's', 'd'].forEach(function (k) { if (p[k] != null) x[k] = p[k]; });
+    if (live) x.done = false;
+    return x;
+  });
+  var nb = { exId: newId, note: '', rest: b.rest, sets: sets };
+  if (b.ss) nb.ss = b.ss;
+  if (done.length) { b.sets = done; list.splice(bi + 1, 0, nb); toast('완료한 ' + done.length + '세트는 ' + exName(b.exId) + '로 남겨 두었어요'); }
+  else list[bi] = nb;
+}
 function blockMenu(bi, ed, changed, rerender) {
   var list = ed.obj.exercises;
   var items = [];
@@ -2309,7 +2342,7 @@ function blockMenu(bi, ed, changed, rerender) {
   if (exType(list[bi].exId) === 'wr') items.push({ label: '워밍업 세트 자동 추가', icon: 'flame', onClick: function () { addWarmups(list[bi], ed, changed, rerender); } });
   items.push(
     { label: '종목 교체', icon: 'swap', onClick: function () {
-      openPicker({ multi: false, title: '종목 교체', onPick: function (ids) { list[bi].exId = ids[0]; changed(); } });
+      openPicker({ multi: false, title: '종목 교체', onPick: function (ids) { swapExercise(list, bi, ids[0], ed); changed(); rerender(); } });
     } }
   );
   var nx = list[bi + 1];
@@ -2323,7 +2356,13 @@ function blockMenu(bi, ed, changed, rerender) {
   }
   if (bi > 0) items.push({ label: '위로 이동', icon: 'up', onClick: function () { list.splice(bi - 1, 0, list.splice(bi, 1)[0]); tidySS(list); changed(); rerender(); } });
   if (bi < list.length - 1) items.push({ label: '아래로 이동', icon: 'dn', onClick: function () { list.splice(bi + 1, 0, list.splice(bi, 1)[0]); tidySS(list); changed(); rerender(); } });
-  items.push({ label: '종목 삭제', icon: 'trash', danger: true, onClick: function () { list.splice(bi, 1); tidySS(list); changed(); rerender(); } });
+  items.push({ label: '종목 삭제', icon: 'trash', danger: true, onClick: function () {
+    var doneN = ed.mode === 'live' ? list[bi].sets.filter(function (x) { return x.done; }).length : 0;
+    var del = function () { list.splice(bi, 1); tidySS(list); changed(); rerender(); };
+    // 이미 완료 체크한 세트가 있으면 실수로 지우지 않게 한 번 묻는다
+    if (doneN) actionSheet('완료한 ' + doneN + '세트도 함께 지워져요', [{ label: exName(list[bi].exId) + ' 삭제', icon: 'trash', danger: true, onClick: del }]);
+    else del();
+  } });
   actionSheet(exName(list[bi].exId), items);
 }
 
@@ -3112,7 +3151,7 @@ function applySetsToRoutine(routine, blocks) {
     for (var i = 0; i < blocks.length; i++) {
       if (used.indexOf(i) < 0 && blocks[i].exId === rb.exId) {
         used.push(i);
-        var sets = blocks[i].sets.map(cleanSet);
+        var sets = blocks[i].sets.map(planSet);
         if (sets.length) rb.sets = sets;
         return;
       }
@@ -3172,7 +3211,7 @@ function finishLive(el, ed) {
       else if (mode === 'all') {
         // 루틴에는 편집기에 보이는 구성 그대로(이번에 건너뛴 종목·세트 포함) 반영한다 — 하루 빼먹었다고 루틴에서 사라지지 않게
         var tpl = tidySS(o.exercises.filter(function (b) { return exById(b.exId); }).map(function (b) {
-          return blockCopy(b, b.sets.map(cleanSet));
+          return blockCopy(b, b.sets.map(planSet));
         }));
         if (routine) routine.exercises = tpl;
         else { var nr = { id: uid(), name: name, exercises: tpl }; data.routines.push(nr); w.routineId = nr.id; }

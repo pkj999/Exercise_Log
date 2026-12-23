@@ -377,6 +377,34 @@ let BASE = '';
       const saved = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
       assert(saved.workouts.length === before + 1, '로컬 저장에 반영되지 않음');
     });
+    await check('종목 교체: 예전 종목의 무게·세트 메모·종목 메모가 남지 않고 새 종목 기준으로, 완료한 세트는 원래 종목으로 남김', async () => {
+      const r = await p.evaluate(() => {
+        const live = { mode: 'live', obj: { id: 'tmp', start: Date.now(), exercises: [] } };
+        const list = [{ exId: 'e1', note: '메인 · 8~12회', rest: 120, sets: [{ t: 'w', w: 41, r: 10, done: false }, { t: 'n', w: 61, r: 10, m: '그립 넓게', done: false }, { t: 'n', w: 61, r: 10, done: false }] }];
+        swapExercise(list, 0, 'e3', live);
+        const a = JSON.parse(JSON.stringify(list));
+        const list2 = [{ exId: 'e1', note: 'x', rest: 90, sets: [{ t: 'n', w: 61, r: 10, done: true }, { t: 'n', w: 61, r: 10, done: false }, { t: 'n', w: 61, r: 10, done: false }] }];
+        swapExercise(list2, 0, 'e4', live);
+        const prevE3 = previousSets('e3', Date.now(), '').filter((x) => x.t !== 'w').map((x) => x.w);
+        // 루틴 편집에서도
+        const rl = [{ exId: 'e1', note: 'y', rest: null, sets: [{ t: 'n', w: 99, r: 1 }] }];
+        swapExercise(rl, 0, 'e3', { mode: 'routine', obj: { id: '', exercises: rl } });
+        const nb = newBlock('e3', live).sets.filter((x) => x.t !== 'w').map((x) => x.w);
+        return { a, b: JSON.parse(JSON.stringify(list2)), prevE3, rl, nb, prefill: data.settings.prefillPrev };
+      });
+      eq(r.a.length, 1, '완료 세트가 없으면 그 자리에서 바뀜');
+      eq(r.a[0].exId, 'e3', '종목'); eq(r.a[0].note, '', '종목 메모가 남음'); eq(r.a[0].rest, 120, '휴식 시간은 유지');
+      eq(r.a[0].sets.length, 3, '세트 수 유지'); eq(r.a[0].sets[0].t, 'w', '워밍업 구분 유지');
+      assert(r.a[0].sets.every((x) => !x.m && x.done === false), '세트 메모·완료 표시가 남음');
+      assert(r.a[0].sets.every((x) => x.w !== 61 && x.w !== 41), '예전 종목 무게(61kg)가 남음: ' + JSON.stringify(r.a[0].sets));
+      if (r.prefill) eq(r.a[0].sets[1].w, r.prevE3[0], '새 종목 지난 기록으로 채움');
+      eq(r.b.length, 2, '완료 세트가 있으면 둘로 나뉨');
+      eq([r.b[0].exId, r.b[0].sets.length, r.b[0].sets[0].done], ['e1', 1, true], '완료 세트는 원래 종목에');
+      eq([r.b[1].exId, r.b[1].sets.length], ['e4', 2], '남은 세트는 새 종목으로');
+      assert(r.b[1].sets.every((x) => x.w !== 61 && x.w !== 41), '새 종목에 예전 무게');
+      if (r.prefill) eq(r.nb.join(), r.prevE3.join(), '운동 중 종목 추가도 지난 기록으로 채움');
+      eq(r.rl[0].note, '', '루틴 편집: 메모'); assert(r.rl[0].sets[0].w !== 99, '루틴 편집: 예전 무게');
+    });
     await check('운동 마칠 때 루틴 반영 3가지: 기본은 루틴 종목 그대로 세트 수·무게만 / 구성 그대로 / 반영 안 함', async () => {
       // 루틴 A로 시작 → 두 번째 종목을 이번만 교체, 이번만 종목 하나 추가, 첫 종목은 세트 하나 더·무게 올림
       const run = async (mode) => {
@@ -387,7 +415,7 @@ let BASE = '';
         await p.waitForTimeout(300);
         await p.evaluate(() => {
           const ex = active.exercises;
-          ex[0].sets.push({ t: 'n', w: 77, r: 6, done: true }); ex[0].sets[1].w = 70; ex[0].sets[1].done = true;
+          ex[0].sets.push({ t: 'n', w: 77, r: 6, done: true }); ex[0].sets[1].w = 70; ex[0].sets[1].done = true; ex[0].sets[1].m = '마지막 2회 보조';
           ex[1].exId = 'e9'; ex[1].sets[0].w = ex[1].sets[0].w || 40; ex[1].sets[0].r = ex[1].sets[0].r || 10; ex[1].sets[0].done = true;
           ex.push({ exId: 'e7', note: '', rest: null, ss: '', sets: [{ t: 'n', s: 60, done: true }] });
           saveActive();
@@ -406,8 +434,12 @@ let BASE = '';
       eq(r.after[0].sets.length, r.before[0].sets.length + 1, '첫 종목 세트 수 반영');
       eq(r.after[0].sets[1].w, 70, '첫 종목 무게 반영');
       eq(r.after[0].sets.some((x) => 'done' in x), false, '루틴에 완료 표시가 들어감');
+      eq(r.after[0].sets.some((x) => x.m), false, '그날 세트 메모가 루틴에 들어감');
+      eq(r.last.exercises[0].sets.some((x) => x.m === '마지막 2회 보조'), true, '기록에는 세트 메모가 남아야 함');
       eq(JSON.stringify(r.after[1]), JSON.stringify(r.before[1]), '이번에 교체한 루틴 종목이 바뀜');
       assert(r.last.exercises.some((b) => b.exId === 'e7') && r.last.exercises.some((b) => b.exId === 'e9'), '기록에는 이번 종목이 있어야 함');
+      const rep = await p.evaluate(() => liveBlocksFrom([{ exId: 'e1', note: '', rest: null, sets: [{ t: 'n', w: 50, r: 5, m: '보조' }] }], false, true)[0].sets[0]);
+      eq([rep.w, rep.m], [50, undefined], '다시 하기: 무게는 그대로, 세트 메모는 빼고');
       r = await run('keep');
       eq(JSON.stringify(r.after), JSON.stringify(r.before), '반영 안 함인데 루틴이 바뀜');
       r = await run('all');
