@@ -377,6 +377,43 @@ let BASE = '';
       const saved = JSON.parse(await p.evaluate(() => localStorage.getItem('exercise-log-v1')));
       assert(saved.workouts.length === before + 1, '로컬 저장에 반영되지 않음');
     });
+    await check('운동 마칠 때 루틴 반영 3가지: 기본은 루틴 종목 그대로 세트 수·무게만 / 구성 그대로 / 반영 안 함', async () => {
+      // 루틴 A로 시작 → 두 번째 종목을 이번만 교체, 이번만 종목 하나 추가, 첫 종목은 세트 하나 더·무게 올림
+      const run = async (mode) => {
+        await p.evaluate(() => {
+          const r = data.routines.find((x) => x.id === 'rA'); window.__rA = JSON.parse(JSON.stringify(r.exercises));
+          startWorkout(r);
+        });
+        await p.waitForTimeout(300);
+        await p.evaluate(() => {
+          const ex = active.exercises;
+          ex[0].sets.push({ t: 'n', w: 77, r: 6, done: true }); ex[0].sets[1].w = 70; ex[0].sets[1].done = true;
+          ex[1].exId = 'e9'; ex[1].sets[0].w = ex[1].sets[0].w || 40; ex[1].sets[0].r = ex[1].sets[0].r || 10; ex[1].sets[0].done = true;
+          ex.push({ exId: 'e7', note: '', rest: null, ss: '', sets: [{ t: 'n', s: 60, done: true }] });
+          saveActive();
+        });
+        await p.locator('.page.in [data-e="finish"]').click(); await p.waitForTimeout(300);
+        const sheet = await p.locator('#sheet-box').innerText();
+        if (mode === 'sets') {
+          assert(/세트 수·무게만 반영/.test(sheet) && /이번에만 한 2종목은 빼고/.test(sheet), '선택지·안내가 없음: ' + sheet.slice(0, 200));
+          eq(await p.locator('#sheet-box [name="fin-rt"]:checked').getAttribute('value'), 'sets', '기본 선택');
+        } else await p.locator('#sheet-box [name="fin-rt"][value="' + mode + '"]').check();
+        await p.locator('#sheet-box [data-c="1"]').click(); await p.waitForTimeout(600);
+        return p.evaluate(() => ({ before: window.__rA, after: data.routines.find((x) => x.id === 'rA').exercises, last: data.workouts[data.workouts.length - 1] }));
+      };
+      let r = await run('sets');
+      eq(r.after.map((b) => b.exId).join(), r.before.map((b) => b.exId).join(), '루틴 종목 목록이 바뀜');
+      eq(r.after[0].sets.length, r.before[0].sets.length + 1, '첫 종목 세트 수 반영');
+      eq(r.after[0].sets[1].w, 70, '첫 종목 무게 반영');
+      eq(r.after[0].sets.some((x) => 'done' in x), false, '루틴에 완료 표시가 들어감');
+      eq(JSON.stringify(r.after[1]), JSON.stringify(r.before[1]), '이번에 교체한 루틴 종목이 바뀜');
+      assert(r.last.exercises.some((b) => b.exId === 'e7') && r.last.exercises.some((b) => b.exId === 'e9'), '기록에는 이번 종목이 있어야 함');
+      r = await run('keep');
+      eq(JSON.stringify(r.after), JSON.stringify(r.before), '반영 안 함인데 루틴이 바뀜');
+      r = await run('all');
+      assert(r.after.some((b) => b.exId === 'e7') && r.after[1].exId === 'e9', '구성 그대로 바꾸기가 안 됨');
+      await p.evaluate((b) => { data.routines.find((x) => x.id === 'rA').exercises = b; save(); }, r.before);
+    });
     await ctx.close();
   }
   if (FIX) {

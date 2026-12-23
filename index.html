@@ -488,6 +488,13 @@ svg { flex-shrink: 0; }
 .finish-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; text-align: center; background: var(--card-2); border-radius: 12px; padding: 10px; }
 .check-line { display: flex; align-items: center; gap: 10px; font-size: 15px; margin: 4px 0 16px; }
 .check-line input { width: 20px; height: 20px; accent-color: var(--accent); flex-shrink: 0; }
+.fin-rt { background: var(--card-2); border-radius: 14px; padding: 10px 12px 4px; margin: 4px 0 16px; }
+.fin-rt-h { font-size: 13px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
+.radio-line { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; min-height: 44px; box-sizing: border-box; cursor: pointer; }
+.radio-line input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent); flex-shrink: 0; }
+.radio-line span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.radio-line b { font-size: 15px; font-weight: 600; }
+.radio-line small { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
 
 .toast { position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 24px); transform: translate(-50%, 20px); z-index: 60; max-width: calc(100% - 32px); padding: 11px 16px; border-radius: 12px; background: #111318; color: #fff; font-size: 14px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; text-align: center; }
 [data-theme="dark"] .toast { background: #F2F3F5; color: #111318; }
@@ -562,7 +569,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 38;
+var APP_VERSION = 39;
 var APP_BUILD_DATE = '2026-12-23';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -3087,6 +3094,31 @@ function structureChanged(routine, blocks) {
   if (routine.exercises.length !== blocks.length) return true;
   return routine.exercises.some(function (b, i) { return b.exId !== blocks[i].exId || b.sets.length !== blocks[i].sets.length; });
 }
+// 루틴에 없던 종목(이번에만 넣었거나 교체한 것) 수
+function routineExtras(routine, blocks) {
+  var left = routine.exercises.map(function (b) { return b.exId; });
+  return blocks.filter(function (b) {
+    if (!exById(b.exId)) return false;
+    var i = left.indexOf(b.exId);
+    if (i < 0) return true;
+    left.splice(i, 1); return false;
+  }).length;
+}
+// 루틴 종목 목록·순서·메모는 그대로 두고, 같은 종목이면 이번 세트(수·무게·횟수·종류)만 옮긴다.
+// 이번에 빼거나 다른 종목으로 바꾼 루틴 종목은 손대지 않음 — 다음에 그대로 나온다.
+function applySetsToRoutine(routine, blocks) {
+  var used = [];
+  routine.exercises.forEach(function (rb) {
+    for (var i = 0; i < blocks.length; i++) {
+      if (used.indexOf(i) < 0 && blocks[i].exId === rb.exId) {
+        used.push(i);
+        var sets = blocks[i].sets.map(cleanSet);
+        if (sets.length) rb.sets = sets;
+        return;
+      }
+    }
+  });
+}
 function finishLive(el, ed) {
   var o = ed.obj;
   var done = 0, skipped = 0;
@@ -3113,7 +3145,15 @@ function finishLive(el, ed) {
     })() +
     (skipped ? '<p class="sheet-note">완료 체크하지 않은 세트 ' + skipped + '개는 저장되지 않아요.</p>' : '') +
     (routine
-      ? '<label class="check-line"><input type="checkbox" id="fin-routine"' + (structureChanged(routine, o.exercises) ? ' checked' : '') + '><span>루틴 ‘' + esc(routine.name) + '’에 이번 구성·무게 반영</span></label>'
+      ? (function () {
+          // 이번만 넣은·바꾼 종목 때문에 루틴이 통째로 바뀌지 않게 — 기본은 '루틴 종목은 그대로, 세트 수·무게만'
+          var extra = routineExtras(routine, o.exercises);
+          var opt = function (v, title, sub, on) { return '<label class="radio-line"><input type="radio" name="fin-rt" value="' + v + '"' + (on ? ' checked' : '') + '><span><b>' + title + '</b><small>' + sub + '</small></span></label>'; };
+          return '<div class="fin-rt" role="radiogroup" aria-label="루틴 ‘' + esc(routine.name) + '’에 반영"><div class="fin-rt-h">루틴 ‘' + esc(routine.name) + '’에</div>' +
+            opt('sets', '세트 수·무게만 반영', '루틴 종목은 그대로' + (extra ? ' · 이번에만 한 ' + extra + '종목은 빼고' : ''), true) +
+            opt('all', '이번 구성 그대로 바꾸기', '넣거나 바꾼 종목·순서까지 루틴이 됩니다', false) +
+            opt('keep', '반영 안 함', data.settings.prefillPrev ? '다음 시작 때 무게는 그래도 이번 기록으로 채워져요' : '루틴에 저장된 무게·횟수 그대로', false) + '</div>';
+        })()
       : '<label class="check-line"><input type="checkbox" id="fin-routine"><span>이 구성을 새 루틴으로도 저장</span></label>') +
     '<div class="sheet-row"><button class="btn btn-secondary" data-c="0">계속 운동</button><button class="btn btn-primary" data-c="1">저장</button></div>';
   showSheet(h, function (box) {
@@ -3122,12 +3162,14 @@ function finishLive(el, ed) {
       if (!b) return;
       if (b.getAttribute('data-c') === '0') { hideSheet(); return; }
       var name = box.querySelector('#fin-name').value.trim() || defaultWorkoutName(o.start);
-      var toRoutine = box.querySelector('#fin-routine').checked;
+      var rt = box.querySelector('[name="fin-rt"]:checked');
+      var mode = routine ? (rt ? rt.value : 'sets') : (box.querySelector('#fin-routine').checked ? 'all' : 'keep');
       var durMin = Math.max(0, Math.min(1440, Math.round(Number(box.querySelector('#fin-dur').value) || 0)));
       hideSheet();
       var w = { id: o.id, name: name, routineId: o.routineId || '', start: o.start, end: o.start + durMin * 60000, note: (o.note || '').trim(), exercises: blocks };
       data.workouts.push(w);
-      if (toRoutine) {
+      if (mode === 'sets') applySetsToRoutine(routine, o.exercises);
+      else if (mode === 'all') {
         // 루틴에는 편집기에 보이는 구성 그대로(이번에 건너뛴 종목·세트 포함) 반영한다 — 하루 빼먹었다고 루틴에서 사라지지 않게
         var tpl = tidySS(o.exercises.filter(function (b) { return exById(b.exId); }).map(function (b) {
           return blockCopy(b, b.sets.map(cleanSet));
