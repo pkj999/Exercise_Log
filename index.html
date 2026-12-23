@@ -569,7 +569,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 40;
+var APP_VERSION = 41;
 var APP_BUILD_DATE = '2026-12-23';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -2201,7 +2201,10 @@ function bindEditor(el, ed, page) {
         break;
       case 'set-type':
         var s0 = c.b.sets[c.j];
-        actionSheet(c.j + 1 + '번째 세트', SET_TYPES.map(function (t) {
+        // 화면의 세트 번호(워밍업은 W, 본세트는 1부터)와 같게
+        var wn = 0, nn = 0;
+        c.b.sets.slice(0, c.j + 1).forEach(function (x) { if (x.t === 'w') wn++; else nn++; });
+        actionSheet(s0.t === 'w' ? '워밍업 ' + wn + '세트' : nn + '세트', SET_TYPES.map(function (t) {
           return { label: t.label + (t.badge ? ' (' + t.badge + ')' : ''), active: s0.t === t.key, onClick: function () { s0.t = t.key; changed(); rerender(); } };
         }).concat([
           { label: s0.m ? '세트 메모 수정' : '세트 메모', icon: 'note', onClick: function () { editSetMemo(s0, changed, rerender); } },
@@ -2342,7 +2345,7 @@ function blockMenu(bi, ed, changed, rerender) {
   if (exType(list[bi].exId) === 'wr') items.push({ label: '워밍업 세트 자동 추가', icon: 'flame', onClick: function () { addWarmups(list[bi], ed, changed, rerender); } });
   items.push(
     { label: '종목 교체', icon: 'swap', onClick: function () {
-      openPicker({ multi: false, title: '종목 교체', onPick: function (ids) { swapExercise(list, bi, ids[0], ed); changed(); rerender(); } });
+      openPicker({ multi: false, title: exName(list[bi].exId) + ' → 교체', exclude: [list[bi].exId], onPick: function (ids) { swapExercise(list, bi, ids[0], ed); changed(); rerender(); } });
     } }
   );
   var nx = list[bi + 1];
@@ -2721,6 +2724,9 @@ function natApplyAction(r) {
 // 운동하는 동안 폰 상단에 운동 시간·다음 세트·[세트 완료], 휴식 중엔 남은 시간·[−15초][+15초][건너뛰기]를 띄운다.
 // 휴식 끝 소리는 폰(서비스)이 제시각에 직접 낸다. 버튼으로 한 일은 폰에 쌓였다가 natWorkoutApply로 기록에 들어온다.
 var natSeq = 0, natWoOn = false, natWoSent = '', natWoTimer = null, natLastBi = -1, natLastFor = 0;
+// 폰에 보낸 세트 목록 기록 — 폰 버튼은 보낸 목록의 (bi, si)로 오는데, 그 사이 화면에서 종목을 넣거나 빼거나 바꾸면 번호가 밀린다.
+// 보낸 시각과 그때의 세트(객체)를 남겨 두고, 버튼을 누른 시각(at)에 폰이 보고 있던 목록으로 진짜 세트를 찾는다.
+var natPlanLog = [];
 var NAT_ONGOING_KEY = 'el-native-ongoing';
 function ongoingOn() { var v = null; try { v = localStorage.getItem(NAT_ONGOING_KEY); } catch (e) {} return v !== '0'; }
 var NAT_FULL_KEY = 'el-native-full';
@@ -2774,9 +2780,33 @@ function natWorkoutSync(now) {
   var key = JSON.stringify(p);
   if (key === natWoSent) return;
   natWoSent = key; natWoOn = true;
+  natPlanLog.push({ at: Date.now(), start: active.start, items: p.plan.map(function (it) { var b = active.exercises[it.bi]; return { bi: it.bi, si: it.si, ref: b && b.sets[it.si] }; }) });
+  if (natPlanLog.length > 8) natPlanLog.shift();
   nat('Workout', 'update', p).then(function (r) { if (r && (r.seq > natSeq || (r.q && r.q.length))) natWorkoutApply(r); });
 }
 // 폰(상단 알림·위젯)에서 누른 것을 기록에 반영 — 앱이 떠 있으면 바로, 아니면 돌아왔을 때
+// 폰 버튼의 (bi, si) → 지금 운동에서의 위치. 그때 보낸 목록을 모르면(앱을 새로 연 뒤 등) 받은 번호 그대로.
+// 그 세트를 화면에서 지웠으면 null — 엉뚱한 세트를 체크하지 않는다.
+function natResolve(a) {
+  var log = null;
+  for (var i = natPlanLog.length - 1; i >= 0; i--) {
+    var L = natPlanLog[i];
+    if (L.start === active.start && (!a.at || L.at <= a.at)) { log = L; break; }
+  }
+  var it = log && log.items.filter(function (x) { return x.bi === a.bi && x.si === a.si; })[0];
+  if (!it || !it.ref) return { bi: a.bi, si: a.si };
+  var find = function (ref) {
+    for (var bi = 0; bi < active.exercises.length; bi++) {
+      var si = active.exercises[bi].sets.indexOf(ref);
+      if (si >= 0) return { bi: bi, si: si };
+    }
+    return null;
+  };
+  var got = find(it.ref);
+  if (got) return got;
+  // 그때 보낸 세트가 하나도 안 보이면 운동 내용이 통째로 다시 읽힌 것(다른 창에서 저장 등) — 받은 번호 그대로
+  return log.items.some(function (x) { return x.ref && find(x.ref); }) ? null : { bi: a.bi, si: a.si };
+}
 function natWorkoutApply(r) {
   if (!r || !natV4) return;
   var q = r.q || [];
@@ -2786,7 +2816,9 @@ function natWorkoutApply(r) {
   if (!active) return;
   var any = false;
   q.forEach(function (a) {
-    if (a.t === 'done' && markSetDone(active, a.bi, a.si, true)) any = true;
+    if (a.t !== 'done') return;
+    var at = natResolve(a);
+    if (at && markSetDone(active, at.bi, at.si, true)) any = true;
   });
   var end = r.end > Date.now() ? r.end : 0;
   if (end) {
