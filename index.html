@@ -325,9 +325,10 @@ svg { flex-shrink: 0; }
 .wk-stats span { display: inline-flex; align-items: center; gap: 4px; }
 .pr { color: var(--gold) !important; font-weight: 700; display: inline-flex; align-items: center; gap: 3px; font-size: 13px; }
 .wk-lines { border-top: 1px solid var(--line); padding-top: 8px; }
-.wk-line { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; padding: 2px 0; }
-.wk-line > span:first-child { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: keep-all; overflow-wrap: anywhere; }
-.wk-line > span:last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+/* 글자를 크게 키운 폰에서도 종목 이름이 0까지 눌리지 않게: 이름은 최소 6글자 폭, 모자라면 세트 요약이 다음 줄(오른쪽)로 */
+.wk-line { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 10px; font-size: 14px; padding: 2px 0; }
+.wk-line > span:first-child { flex: 1 1 6em; min-width: 6em; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: keep-all; overflow-wrap: anywhere; }
+.wk-line > span:last-child { margin-left: auto; max-width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- 상세 / 페이지 ---------- */
 #pages .page { position: fixed; inset: 0; z-index: 20; background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch; transform: translateX(100%); transition: transform .22s ease; overscroll-behavior: contain; }
@@ -561,8 +562,8 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 37;
-var APP_BUILD_DATE = '2026-12-22';
+var APP_VERSION = 38;
+var APP_BUILD_DATE = '2026-12-23';
 
 var STORAGE_KEY = 'exercise-log-v1';
 var ACTIVE_KEY = 'exercise-log-active';
@@ -925,13 +926,14 @@ function routineUseCount(exId) {
 
 // ---------- 불러오기 · 정리 · 저장 ----------
 function cleanSet(s) {
-  s = s || {};
+  if (!s || typeof s !== 'object') s = {};
   var out = { t: ['n', 'w', 'd', 'f'].indexOf(s.t) >= 0 ? s.t : 'n' };
   ['w', 'r', 's', 'd'].forEach(function (k) { var n = num(s[k]); if (n != null && n >= 0) out[k] = n; });
   if (typeof s.m === 'string' && s.m.trim()) out.m = s.m.trim().slice(0, 100);
   return out;
 }
 function cleanBlock(b) {
+  if (!b || typeof b !== 'object') b = {};   // 깨진 파일: 빈 문자열("")이면 b && b.note 가 문자열이 돼 터졌음
   var out = {
     exId: String((b && b.exId) || ''),
     note: typeof (b && b.note) === 'string' ? b.note.slice(0, 200) : '',
@@ -961,8 +963,8 @@ function blockCopy(b, sets) {
 }
 function normalize(o) {
   var d = emptyData();
-  if (!o || typeof o !== 'object') return d;
-  d.exercises = (Array.isArray(o.exercises) ? o.exercises : []).filter(function (e) { return e && e.id && e.name; }).map(function (e) {
+  if (!o || typeof o !== 'object') o = {};   // 아래를 그대로 거쳐야 몇 번 해도 같은 모양(settings.u 등)이 나온다
+  d.exercises = (Array.isArray(o.exercises) ? o.exercises : []).filter(function (e) { return e && e.id && String(e.id) && e.name && String(e.name).trim(); }).map(function (e) {
     var x = {
       id: String(e.id), name: String(e.name).trim().slice(0, 40),
       muscle: MUSCLES.indexOf(e.muscle) >= 0 ? e.muscle : '기타',
@@ -971,18 +973,18 @@ function normalize(o) {
     if (e.uni) x.uni = true;   // 있을 때만 — 기존 종목 모양이 바뀌면 동기화가 전부 '수정됨'으로 봄
     return x;
   });
-  d.routines = (Array.isArray(o.routines) ? o.routines : []).filter(Boolean).map(function (r) {
-    var x = { id: String(r.id || uid()), name: String(r.name || '루틴').slice(0, 40), fav: !!r.fav, exercises: (r.exercises || []).map(cleanBlock), u: num(r.u) || 0 };
+  d.routines = (Array.isArray(o.routines) ? o.routines : []).filter(function (r) { return r && typeof r === 'object'; }).map(function (r) {
+    var x = { id: String(r.id || '') || uid(), name: String(r.name || '').slice(0, 40) || '루틴', fav: !!r.fav, exercises: (Array.isArray(r.exercises) ? r.exercises : []).map(cleanBlock), u: num(r.u) || 0 };
     if (r.arch) x.arch = true;   // 보관한 루틴만 — 기존 루틴 모양이 바뀌면 동기화가 전부 '수정됨'으로 봄
     return x;
   });
   d.workouts = (Array.isArray(o.workouts) ? o.workouts : []).filter(function (w) { return w && num(w.start); }).map(function (w) {
     return {
-      id: String(w.id || uid()), name: String(w.name || '운동').slice(0, 40),
+      id: String(w.id || '') || uid(), name: String(w.name || '').slice(0, 40) || '운동',
       routineId: w.routineId ? String(w.routineId) : '',
       start: num(w.start), end: num(w.end) || num(w.start),
       note: typeof w.note === 'string' ? w.note.slice(0, 1000) : '',
-      exercises: (w.exercises || []).map(cleanBlock), u: num(w.u) || 0
+      exercises: (Array.isArray(w.exercises) ? w.exercises : []).map(cleanBlock), u: num(w.u) || 0
     };
   });
   d.deleted = {};
@@ -1087,11 +1089,15 @@ function rerenderAll() {
 }
 var syncState = { loadFailed: false, error: '' };
 async function loadData() {
+  var raw = null;
   try {
     var res = await store.get(STORAGE_KEY);
-    if (res && res.value) data = normalize(JSON.parse(res.value));
+    raw = res && res.value;
+    if (raw) data = normalize(JSON.parse(raw));
     syncState.loadFailed = false;
   } catch (e) {
+    // 저장된 기록을 읽지 못함(파일이 깨짐 등) — 빈 기록으로 덮어쓰기 전에 원래 내용을 따로 보관해 둔다
+    if (raw) { try { localStorage.setItem(STORAGE_KEY + '-broken-' + Date.now(), String(raw)); } catch (e2) {} toast('저장된 기록을 읽지 못해 원래 내용을 따로 보관했어요. 백업 파일에서 불러와 주세요.', 6000); }
     if (store.mode === 'github') {
       // 기록을 못 불러온 채로 열림 — 이대로 입력해도, 저장할 때 GitHub 기록과 합쳐서 올리므로 덮어쓰지 않는다
       syncState.loadFailed = true; syncState.error = e.message || '';
@@ -1473,7 +1479,9 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
   }
 
   async function ghGetData(cfg) {
-    var res = await ghFetch(cfg, { query: '?ref=' + (cfg.branch || 'main') });
+    // object 형식: 1MB가 넘는 파일도 sha·크기는 주고 내용만 비워 준다(기본 형식은 1MB 넘으면 거절). 내용이 비면 raw로 다시 읽음
+    //  — 지금 기록은 운동 1회에 약 1.6KB라 4년쯤 쓰면 1MB를 넘는다
+    var res = await ghFetch(cfg, { query: '?ref=' + (cfg.branch || 'main'), accept: 'application/vnd.github.object' });
     var tokenExpiresAt = res.headers.get('github-authentication-token-expiration') || null;
     if (res.status === 404) {
       if (!(await ghRepoExists(cfg))) throw new Error('저장소 "' + cfg.owner + '/' + cfg.repo + '"를 찾을 수 없습니다. 이름을 확인해주세요.');
@@ -1485,7 +1493,7 @@ if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTh
     }
     var json = await res.json();
     var text;
-    if (json.content != null) {
+    if (json.content && json.encoding !== 'none') {
       text = base64ToUtf8(json.content);
     } else if (json.size > 0) {
       var rawRes = await ghFetch(cfg, { query: '?ref=' + (cfg.branch || 'main'), accept: 'application/vnd.github.raw' });
@@ -2794,7 +2802,7 @@ function shortLabel(s) { s = String(s || ''); return s.length > 12 ? s.slice(0, 
 var natHomeSent = '';
 function natHomeUpdate() {
   if (!isNative()) return;
-  var since = weekStart(Date.now()) - 7 * 86400000;
+  var since = addDays(weekStart(Date.now()), -7);
   var recent = data.workouts.filter(function (w) { return w.start >= since; }).map(function (w) { return w.start; });
   var last = data.workouts.reduce(function (a, w) { return !a || w.start > a.start ? w : a; }, null);
   var next = nextRoutine(), st = weekStreak();
@@ -2803,7 +2811,7 @@ function natHomeUpdate() {
   else if (next) { btn = '▶ ' + next.name + ' 시작'; url = 'exerciselog://start?r=' + encodeURIComponent(next.id); }
   else { btn = '▶ 빈 운동 시작'; url = 'exerciselog://start'; }
   // 날짜별 운동(분·횟수) — 위젯의 이번 주 요일 점과 운동 달력(최근 17주)
-  var byDay = {}, from = weekStart(Date.now()) - 16 * 7 * 86400000;
+  var byDay = {}, from = addDays(weekStart(Date.now()), -16 * 7);
   data.workouts.forEach(function (w) {
     if (w.start < from) return;
     var d = new Date(w.start), k = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
@@ -3697,10 +3705,10 @@ function streakChip() {
 function weekGoalHtml(st0) {
   var goal = data.settings.weekGoal || 0;
   if (!goal) return '';
-  var ws = weekStart(Date.now()), on = [0, 0, 0, 0, 0, 0, 0], n = 0, today = Math.floor((Date.now() - ws) / 86400000);
+  var ws = weekStart(Date.now()), we = addDays(ws, 7), on = [0, 0, 0, 0, 0, 0, 0], n = 0, today = dayIndex(ws, Date.now());
   data.workouts.forEach(function (w) {
-    if (w.start < ws || w.start >= ws + 7 * 86400000) return;
-    n++; var di = Math.floor((w.start - ws) / 86400000); if (di >= 0 && di < 7) on[di]++;
+    if (w.start < ws || w.start >= we) return;
+    n++; var di = dayIndex(ws, w.start); if (di >= 0 && di < 7) on[di]++;
   });
   var done = n >= goal;
   return '<div class="card wk-goal' + (done ? ' met' : '') + '"><div class="wg-head"><b>' + (done ? '이번 주 목표 달성!' : '이번 주 ' + n + ' / ' + goal + '회') + '</b>' +
@@ -3768,6 +3776,10 @@ function workoutTabHtml() {
 var archOpen = false;   // 운동 탭 보관함 펼침 (이 화면에서만 기억)
 
 // ---------- 기록 탭 ----------
+// 달력으로 n일 더하기 — 서머타임이 있는 곳에서는 하루가 23·25시간인 날이 있어 86400000을 곱하면 자정이 어긋난다
+function addDays(ms, n) { var d = new Date(ms); d.setDate(d.getDate() + n); return d.getTime(); }
+// 같은 주 안에서 며칠째인지 (월=0) — 시각 차를 하루 길이로 나누지 않고 날짜로 센다
+function dayIndex(ws, ms) { var a = new Date(ws), b = new Date(ms); return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 86400000); }
 function weekStart(ms) {
   var d = new Date(ms); d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // 월요일 시작
@@ -3852,8 +3864,8 @@ function workoutPRs(w) {
   return { marks: marks, count: count };
 }
 function weeklyChart() {
-  var ws = weekStart(Date.now()), W = 7 * 86400000, weeks = [];
-  for (var i = 11; i >= 0; i--) weeks.push({ start: ws - i * W, vol: 0 });
+  var ws = weekStart(Date.now()), weeks = [];
+  for (var i = 11; i >= 0; i--) weeks.push({ start: addDays(ws, -7 * i), vol: 0 });
   data.workouts.forEach(function (w) {
     var k = weekStart(w.start);
     weeks.forEach(function (x) { if (x.start === k) x.vol += workoutVolume(w); });
@@ -3934,7 +3946,7 @@ function muscleSetsHtml() {
   if (!list.length) return '';
   var done = 0, need = 0;
   // 이번 주(아직 진행 중)는 '부족'이 아니라 오늘까지 해야 할 만큼(페이스)과 비교 — 월요일 아침에 전부 경고색이 되지 않게
-  var cur = ws === weekStart(Date.now()), dayN = cur ? Math.min(7, Math.floor((Date.now() - ws) / 86400000) + 1) : 7;
+  var cur = ws === weekStart(Date.now()), dayN = cur ? Math.min(7, dayIndex(ws, Date.now()) + 1) : 7;
   var rows = list.map(function (m) {
     var n = res[m] ? res[m].n : 0, t = tg[m] || 0;
     var pct = t ? Math.min(100, n / t * 100) : (n ? 100 : 0);

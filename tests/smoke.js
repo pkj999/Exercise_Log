@@ -168,7 +168,15 @@ async function fakeGitHub(ctx, initial, opts) {
       const ref = url.searchParams.get('ref');
       const old = gh.versions.find((v) => v.sha === ref);
       if (old) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: old.sha, content: Buffer.from(old.file).toString('base64'), size: old.file.length }) });
-      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: gh.sha, content: Buffer.from(gh.file).toString('base64'), size: gh.file.length }) });
+      // 진짜 GitHub처럼: raw 요청이면 원문, 1MB 넘는 파일은 object 형식이면 content ""·encoding none, 기본 형식이면 403
+      const acc = req.headers()['accept'] || '', size = Buffer.byteLength(gh.file);
+      if (acc.includes('github.raw')) return r.fulfill({ status: 200, contentType: 'text/plain', body: gh.file });
+      if (size > 1048576 || opts.bigFile) {
+        gh.bigReads = (gh.bigReads || 0) + 1;
+        if (!acc.includes('github.object')) return r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ message: 'too_large' }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: gh.sha, content: '', encoding: 'none', size }) });
+      }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: gh.sha, content: Buffer.from(gh.file).toString('base64'), encoding: 'base64', size }) });
     }
     gh.puts++;
     const body = JSON.parse(req.postData());
@@ -186,12 +194,13 @@ async function fakeGitHub(ctx, initial, opts) {
 const pageErrors = [];
 async function newPage(browser, data, opts) {
   opts = opts || {};
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR', timezoneId: 'Asia/Seoul', colorScheme: opts.dark ? 'dark' : 'light', hasTouch: true });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR', timezoneId: opts.tz || process.env.SMOKE_TZ || 'Asia/Seoul', colorScheme: opts.dark ? 'dark' : 'light', hasTouch: true });
   ctx.setDefaultTimeout(8000);   // 실패할 때 30초씩 기다리지 않게
   await ctx.route(/jsdelivr/, (r) => r.abort());
   if (opts.github) await ctx.addInitScript(() => { localStorage.setItem('wt-github-cfg', JSON.stringify({ owner: 'o', repo: 'r', branch: 'main', token: 'x' })); });
   const gh = opts.github ? await fakeGitHub(ctx, JSON.stringify(data), opts.github) : null;
   const p = await ctx.newPage();
+  if (opts.now) await p.clock.setFixedTime(opts.now);
   p.on('pageerror', (e) => pageErrors.push((opts.label || '') + ' ' + e.message));
   if (!opts.github) await p.addInitScript((d) => { if (!localStorage.getItem('exercise-log-v1')) localStorage.setItem('exercise-log-v1', d); }, JSON.stringify(data));
   await p.goto(BASE);
@@ -262,6 +271,9 @@ let BASE = '';
         assert(/세트 부족/.test(past), '지난 주의 모자람이 부족으로 안 보임');
         const pace = await p.evaluate(() => { const realNow = Date.now; const ws = weekStart(realNow()); Date.now = () => ws + 5 * 86400000 + 3600000; const t = data.settings.setTargets; const o = Object.assign({}, t); MUSCLES.forEach((m) => { t[m] = 99; }); weekCursor = ws; const h = muscleSetsHtml(); data.settings.setTargets = o; weekCursor = null; Date.now = realNow; return h; });
         assert(/ms-pace/.test(pace) && /ms-state lack/.test(pace), '토요일인데 페이스 선·뒤처짐 표시가 없음');
+        // 월요일 아침엔 아직 해야 할 몫이 0 — 목표가 커도 경고색 없음
+        const mon = await p.evaluate(() => { const realNow = Date.now; const ws = weekStart(realNow()); Date.now = () => ws + 3600000; const t = data.settings.setTargets; const o = Object.assign({}, t); MUSCLES.forEach((m) => { t[m] = 99; }); weekCursor = null; const h = muscleSetsHtml(); data.settings.setTargets = o; Date.now = realNow; return h; });
+        assert(/세트 남음/.test(mon) && !/ms-state lack/.test(mon), '월요일 아침인데 경고색');
         await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
       });
       await check('운동 탭: 주간 목표가 있으면 연속 안내는 목표 카드 안에만', async () => {
@@ -755,6 +767,45 @@ let BASE = '';
     });
     await ctx.close();
   }
+  {
+    // 깨진 기록·이상한 백업 모양 (무작위 점검 tests/fuzz.js에서 찾은 것)
+    const ctx = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
+    await ctx.route(/jsdelivr/, (r) => r.abort());
+    const p = await ctx.newPage(); page = p;
+    p.on('pageerror', (e) => pageErrors.push('깨진기록 ' + e.message));
+    await p.addInitScript(() => { if (!sessionStorage.getItem('once')) { sessionStorage.setItem('once', 1); localStorage.setItem('exercise-log-v1', '{"workouts":[{"start":1,'); } });
+    await p.goto(BASE); await p.waitForTimeout(600);
+    await check('저장된 기록이 깨져 있으면 원래 내용을 따로 보관하고 알림 · 이상한 모양도 안 터지고 두 번 정리해도 같음', async () => {
+      const kept = await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('exercise-log-v1-broken-')).map((k) => localStorage.getItem(k)));
+      eq(kept, ['{"workouts":[{"start":1,'], '깨진 원래 내용을 보관하지 않음');
+      const r = await p.evaluate(() => {
+        const inputs = [null, '\u0000', 5, [], { routines: ['x', { exercises: 'abc', name: [] }] }, { workouts: [{ start: 5, exercises: 'x', name: [], id: [] }] },
+          { exercises: [{ id: 'a', name: '   ' }, { id: [], name: 'b' }] }, { routines: [{ id: [], exercises: [{ sets: 'x' }] }] }, { workouts: [{ start: 9, exercises: ['', 0, { sets: ['', 'x', null] }] }] }];
+        return inputs.map((x) => { try { const a = normalize(x), b = normalize(JSON.parse(JSON.stringify(a))); return JSON.stringify(a) === JSON.stringify(b) ? 'ok' : 'diff'; } catch (e) { return 'throw ' + e.message; } });
+      });
+      eq(r, ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok'], '이상한 모양 정리');
+      eq(await p.evaluate(() => normalize({ exercises: [{ id: 'a', name: '   ' }] }).exercises.length), 0, '이름이 공백뿐인 종목은 버림');
+    });
+    await ctx.close();
+  }
+  {
+    // 서머타임이 있는 곳(런던, 10월 말 시간 변경)에서도 12주 막대·이번 주 목표 카드가 자정 기준으로 맞는지 — 86400000을 곱하면 한 시간씩 어긋났음
+    const now = new Date('2026-11-12T12:00:00Z'), W = [];
+    for (let i = 0; i < 14; i++) { const t = Date.UTC(2026, 10, 11, 9) - i * 7 * 86400000; W.push({ id: 'd' + i, name: 'A', start: t, end: t + 3600000, u: t, exercises: [{ exId: 'e1', sets: [{ w: 100, r: 5 }] }] }); }
+    const dst = { v: 1, exercises: [{ id: 'e1', name: '벤치', muscle: '가슴', type: 'wr', u: 1 }], workouts: W, routines: [], settings: { weekGoal: 3 } };
+    const { ctx, p } = await newPage(browser, dst, { label: '서머타임', tz: 'Europe/London', now });
+    page = p;
+    await check('서머타임 지역: 12주 막대가 시간 변경 전 주도 빠짐없이 세고, 주 시작은 월요일 0시', async () => {
+      await tab(p, 'history');
+      await p.evaluate(() => { histView = 'stats'; refreshTab(); }); await p.waitForTimeout(150);
+      const bars = await p.$$eval('[data-a="wk-jump"]', (bs) => bs.map((b) => { const d = new Date(+b.dataset.ws); return [d.getDay(), d.getHours(), b.getAttribute('aria-label')]; }));
+      eq(bars.length, 12, '막대 수');
+      bars.forEach((b) => { eq([b[0], b[1]], [1, 0], '주 시작이 월요일 0시가 아님 ' + b[2]); assert(/ 500kg/.test(b[2]), '빠진 주: ' + b[2]); });
+      await tab(p, 'workout');
+      assert((await p.locator('.wk-goal').innerText()).includes('1 / 3'), '이번 주 목표 카드 횟수');
+    });
+    await ctx.close();
+  }
   if (FIX) {
     // 새 앱(v6): 폰 안 자동 백업(LocalBackup) · 새 설치 파일(APK) 알림
     const { ctx, p } = await newPage(browser, fixture, { label: '안드로이드-v6' });
@@ -1083,6 +1134,55 @@ let BASE = '';
     console.log('\n[데이터]');
     const { ctx, p } = await newPage(browser, fixture, { label: '데이터' });
     page = p;
+    await check('통계 교차검증: 운동별 볼륨·PR 수, 주별 부위 세트를 앱 코드 없이 규칙만으로 다시 계산해 대조 (워밍업 제외·한쪽 종목 ×2·무게 PR)', async () => {
+      // 규칙 (앱 코드를 보지 않고 여기서 따로 계산):
+      //  볼륨 = 본세트(t≠'w') 무게×횟수 합, 한쪽 종목(uni)은 ×2 · PR = 이 운동 전까지 그 종목 최고 점수(무게형은 e1RM=w(1+r/30), r=1이면 w)나
+      //  최고 무게를 넘는 본세트 (운동 안에서도 갱신) · 부위 세트 = 그 주(월요일 0시~) 본세트 수, 유산소 제외
+      const d = JSON.parse(JSON.stringify(fixture)), ex = {}; d.exercises.forEach((e) => { ex[e.id] = e; });
+      const work = (s) => s.t !== 'w';
+      const vol = (w) => w.exercises.reduce((a, b) => a + b.sets.filter(work).reduce((x, s) => x + (s.w || 0) * (s.r || 0), 0) * (ex[b.exId] && ex[b.exId].uni ? 2 : 1), 0);
+      const e1 = (w, r) => (w > 0 && r > 0 ? (r === 1 ? w : w * (1 + r / 30)) : 0);
+      const score = (s, ty) => (!work(s) ? 0 : ty === 'wr' ? e1(s.w || 0, s.r || 0) : ty === 'r' ? s.r || 0 : ty === 't' ? s.s || 0 : ty === 'dt' ? s.d || s.s || 0 : 0);
+      const prs = (w) => {
+        let n = 0;
+        w.exercises.forEach((b) => {
+          const ty = ex[b.exId] ? ex[b.exId].type : 'wr'; let hs = 0, hw = 0;
+          d.workouts.forEach((o) => { if (o.id === w.id || o.start >= w.start) return; o.exercises.forEach((bb) => { if (bb.exId !== b.exId) return; bb.sets.filter(work).forEach((s) => { hs = Math.max(hs, score(s, ty)); if (ty === 'wr' || ty === 'r') hw = Math.max(hw, s.w || 0); }); }); });
+          if (!hs) return;
+          b.sets.filter(work).forEach((s) => { const sc = score(s, ty); if (sc > hs || ((ty === 'wr' || ty === 'r') && (s.w || 0) > hw)) n++; hs = Math.max(hs, sc); if (ty === 'wr' || ty === 'r') hw = Math.max(hw, s.w || 0); });
+        });
+        return n;
+      };
+      const app = await p.evaluate(() => data.workouts.map((w) => ({ id: w.id, vol: workoutVolume(w), pr: workoutPRs(w).count, start: w.start, wk: weekStart(w.start) })));
+      let checked = 0, uniSeen = false, warmSeen = false, prSeen = 0;
+      app.forEach((a) => {
+        const w = d.workouts.find((x) => x.id === a.id);
+        eq(Math.round(a.vol * 100), Math.round(vol(w) * 100), a.id + ' 볼륨');
+        eq(a.pr, prs(w), a.id + ' PR 수');
+        if (w.exercises.some((b) => ex[b.exId] && ex[b.exId].uni)) uniSeen = true;
+        if (w.exercises.some((b) => b.sets.some((s) => s.t === 'w'))) warmSeen = true;
+        prSeen += a.pr; checked++;
+      });
+      assert(uniSeen && warmSeen && prSeen > 0, '가상 기록에 한쪽 종목·워밍업·PR이 있어야 의미 있음');
+      // 주별 부위 세트 (앱이 쓰는 주 시작 = 그 시간대의 월요일 0시)
+      const weeks = [...new Set(app.map((a) => a.wk))];
+      for (const wk of weeks) {
+        const mine = {};
+        d.workouts.forEach((w) => { if (app.find((a) => a.id === w.id).wk !== wk) return; w.exercises.forEach((b) => { const e = ex[b.exId]; if (!e || e.muscle === '유산소') return; const n = b.sets.filter(work).length; if (n) mine[e.muscle] = (mine[e.muscle] || 0) + n; }); });
+        const got = await p.evaluate((wk) => { const m = weekMuscleSets(wk), o = {}; Object.keys(m).forEach((k) => { o[k] = m[k].n; }); return o; }, wk);
+        eq(JSON.stringify(Object.keys(got).sort().map((k) => [k, got[k]])), JSON.stringify(Object.keys(mine).sort().map((k) => [k, mine[k]])), '주 ' + new Date(wk).toISOString().slice(0, 10) + ' 부위 세트');
+      }
+      assert(checked === d.workouts.length, '운동 수');
+      // 무게만 늘고 e1RM은 낮은 세트도 PR (가상 기록엔 이런 경우가 없어 작은 기록으로 따로)
+      const mini = await p.evaluate(() => {
+        const save0 = data; const t = Date.UTC(2026, 5, 1);
+        data = normalize({ exercises: [{ id: 'x1', name: 'X', muscle: '가슴', type: 'wr' }], workouts: [
+          { id: 'm1', start: t, exercises: [{ exId: 'x1', sets: [{ w: 100, r: 8 }] }] },
+          { id: 'm2', start: t + 86400000 * 3, exercises: [{ exId: 'x1', sets: [{ w: 105, r: 3 }, { w: 90, r: 8 }] }] }] });
+        const r = workoutPRs(data.workouts[1]).count; data = save0; return r;
+      });
+      eq(mini, 1, '무게만 늘어난 세트 PR');
+    });
     await check('통계 요약 카드가 주간 막대에서 고른 주를 따름', async () => {
       await tab(p, 'history');
       await p.click('[data-a="hist-view"][data-v="stats"]'); await p.waitForTimeout(150);
@@ -1218,6 +1318,15 @@ let BASE = '';
       const f = JSON.parse(gh.file);
       eq([f.routines.some((x) => x.id === 'rNew'), f.routines[0].name, !!f.deleted.rNew], [false, 'A · 상체', true], '서버(새 루틴 없음·이름 원래대로·삭제 기록)');
       eq(await p.evaluate(() => data.workouts.length), fixture.workouts.length, '운동 수 그대로');
+      await ctx.close();
+    });
+    await check('GitHub 기록 파일이 1MB를 넘어도(내용 없이 sha만 옴) 원문으로 읽고 이어서 저장', async () => {
+      const { ctx, p, gh } = await newPage(browser, fixture, { github: { bigFile: true }, label: '큰파일' });
+      page = p;
+      assert(gh.bigReads > 0, '큰 파일 경로를 안 탐');
+      eq(await p.evaluate(() => data.workouts.length), fixture.workouts.length, '기록을 못 읽음');
+      await p.evaluate(() => { data.settings.rest = 77; save(); }); await p.waitForTimeout(700);
+      eq(JSON.parse(gh.file).settings.rest, 77, '저장(sha 맞춰 PUT)이 안 됨');
       await ctx.close();
     });
   }

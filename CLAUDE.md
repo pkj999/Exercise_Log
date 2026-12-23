@@ -20,6 +20,13 @@
   확인할 것 (실패하면 고친 뒤 다시). 기능을 추가하거나 버그를 고치면 그 내용을 확인하는 항목도 `tests/smoke.js`에
   함께 추가한다. 저장소가 공개이므로 테스트에는 실제 기록을 넣지 말고 스크립트 안의 가상 기록(makeFixture)을 쓴다.
   실제 기록으로 화면만 보고 싶으면 `node tests/smoke.js --data 기록파일.json`, 화면 캡처는 `--shots`(tests/out/).
+- 더 깊은 점검(큰 수정·동기화/백업/통계를 고친 뒤 권장):
+  - `node tests/fuzz.js [횟수] [seed]` — 무작위 입력(이상한 파일 정리, 2~3대 기기 동시 수정 후 합치기, 백업 합치기). 같은 seed면 같은 입력.
+    3대 이상 충돌에서 '지운 종목이 되살아나거나 옛 이름'은 알려진 한계라 실패가 아닌 참고로 센다.
+  - `node tests/xval.js 기록.json` → `python3 -I tests/xval_check.py 기록.json Asia/Seoul tests/out/xval-app.json` —
+    앱이 보여주는 통계(주별 부위 세트·볼륨, PR, 연속 주, 화면 숫자)를 앱 코드를 안 보고 규칙만으로 다시 계산해 대조. 결과는 tests/out(커밋 안 됨).
+  - 시간대를 바꿔 smoke 돌리기: `SMOKE_TZ=America/Los_Angeles node tests/smoke.js` (서머타임 지역 — 날짜 계산은 86400000을 곱하지 말고 `addDays`·`dayIndex`).
+  - 폰 쪽 자바 코드 실제 실행: `app/android/native-test/run.sh` (Robolectric, Maven Central만 필요). `app/` 자바를 고치면 함께 돌리고 항목도 추가.
 - 피드백/리뷰를 요청받으면 코드만 읽고 판단하지 말고, 헤드리스 브라우저로 실제 앱을
   켜서 모든 탭·버튼을 직접 조작해본 뒤 그 결과를 바탕으로 보고할 것.
 - 리뷰 결과는 "버그", "디자인 통일성(버튼 배치·간격·색 사용 등이 탭마다 다른지)",
