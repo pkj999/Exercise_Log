@@ -358,6 +358,20 @@ let BASE = '';
       await p.locator('#sheet-box .sheet-item', { hasText: '채우기' }).click(); await p.waitForTimeout(200);
       eq(await p.evaluate(() => active.exercises[0].sets.map((s) => s.w + 'x' + s.r)), ['40x10', '60x12', '62.5x8', '62.5x8'], '채운 뒤(워밍업·완료 세트 제외)');
     });
+    await check('종목 교체 화면엔 지금 종목이 빠지고, 세트 메뉴 제목은 화면 번호(W/1…)와 같음', async () => {
+      const blk = p.locator('.page.in section.block').nth(0);
+      const cur = await p.evaluate(() => exName(active.exercises[0].exId));
+      await blk.locator('[data-e="block-menu"]').click(); await p.waitForTimeout(200);
+      await p.locator('#sheet-box .sheet-item', { hasText: '종목 교체' }).click(); await p.waitForTimeout(400);
+      const names = await p.locator('.page.in [data-p="row"]').allInnerTexts();
+      assert(names.length && !names.some((t) => t.split('\n').includes(cur)), '교체 목록에 지금 종목이 있음');
+      await p.locator('.page.in [data-act="page-back"]').click(); await p.waitForTimeout(400);
+      const types = await p.evaluate(() => active.exercises[0].sets.map((x) => x.t));
+      const firstWork = types.indexOf('n');
+      await blk.locator('[data-e="set-type"]').nth(firstWork).click(); await p.waitForTimeout(250);
+      eq((await p.locator('#sheet-box .sheet-title, #sheet-box .as-title, #sheet-box').first().innerText()).split('\n')[0].trim(), '1세트', '워밍업 다음 첫 본세트 제목');
+      await p.evaluate(() => hideSheet()); await p.waitForTimeout(200);
+    });
     await check('최소화 → 운동 탭엔 "진행 중" 카드만, 다른 탭엔 이어하기 바', async () => {
       await p.locator('.page.in [data-e="back"]').click(); await p.waitForTimeout(400);
       assert(await p.locator('.card.resume').count(), '진행 중 카드가 없음');
@@ -755,6 +769,20 @@ let BASE = '';
       await p.evaluate(() => nat('Workout', 'state').then(natWorkoutApply)); await p.waitForTimeout(400);
       eq(await p.evaluate((a) => !!active.exercises[a.bi].sets[a.si].done, nxt), true, '돌아왔을 때 쌓인 완료를 반영하지 않음');
       await p.evaluate(() => { window.__natR['Workout.state'] = { v: 4, on: true, seq: 4, end: 0, total: 0, q: [] }; });
+      // 폰이 예전 목록을 보고 있을 때 화면에서 맨 위에 종목을 넣으면 번호가 밀린다 — 폰이 보던 그 세트를 체크해야 함
+      await p.evaluate(() => natWorkoutSync(true)); await p.waitForTimeout(200);
+      const pl = (await lastUpd())[2].plan[0];
+      const pressedAt = await p.evaluate(() => Date.now());
+      const r2 = await p.evaluate((a) => {
+        const ref = active.exercises[a.bi].sets[a.si];
+        active.exercises.unshift({ exId: 'e9', note: '', rest: null, sets: [{ t: 'n', done: false }] });   // 아직 폰엔 안 보낸 변경
+        return { refIdx: a.bi + 1 };
+      }, pl);
+      await p.evaluate((a) => natWorkoutApply({ v: 4, on: true, seq: 5, end: 0, total: 0, q: [{ t: 'done', bi: a.bi, si: a.si, at: a.at }] }), { bi: pl.bi, si: pl.si, at: pressedAt });
+      await p.waitForTimeout(300);
+      eq(await p.evaluate(() => !!active.exercises[0].sets[0].done), false, '번호가 밀려 엉뚱한(새로 넣은) 세트를 체크함');
+      eq(await p.evaluate((a) => !!active.exercises[a.refIdx].sets[a.si].done, { refIdx: r2.refIdx, si: pl.si }), true, '폰이 보던 세트가 체크되지 않음');
+      await p.evaluate(() => { active.exercises.shift(); saveActive(); window.__natR['Workout.state'] = { v: 4, on: true, seq: 5, end: 0, total: 0, q: [] }; });
     });
     await check('안드로이드 앱 v4: 휴식이 끝나도 폰 알람을 지우지 않고, 앱을 만지면 Workout.ack', async () => {
       await p.evaluate(() => { data.settings.sound = true; window.__beeps = 0; window.beep = () => { window.__beeps++; }; active.restTotal = 2; active.restEnd = Date.now() + 1500; saveActive(); scheduleRestNotify(); });
