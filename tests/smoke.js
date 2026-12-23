@@ -1186,9 +1186,29 @@ let BASE = '';
       const name = (await item.innerText()).split(' — ')[0].trim();
       await item.click(); await p.waitForTimeout(400);
       eq(await p.locator('.page.in').count(), 1, '종목 상세가 안 열림');
-      assert((await p.locator('.page.in .page-head').innerText()).includes(name), name + ' 상세가 아님');
+      assert((await p.locator('.page.in .detail-title').innerText()).includes(name), name + ' 상세가 아님');
       await p.evaluate(() => closePage()); await p.waitForTimeout(300);
       await p.click('[data-a="hist-view"][data-v="list"]'); await p.waitForTimeout(100);
+    });
+    await check('상세 화면 제목 통일(머리엔 종류, 이름은 본문) · 감소는 최고 기록이 떨어질 때만 · 통계 볼륨은 t 단위로 통일', async () => {
+      const heads = [];
+      for (const [fn, arg, kind] of [['openExerciseDetail', 'e1', '종목'], ['openWorkoutDetail', null, '운동 기록']]) {
+        const nm = await p.evaluate(([fn, arg]) => { const id = arg || data.workouts[data.workouts.length - 1].id; window[fn](id); return fn === 'openWorkoutDetail' ? data.workouts.find((w) => w.id === id).name : exName(id); }, [fn, arg]);
+        await p.waitForTimeout(450);
+        heads.push([(await p.locator('.page.in .page-head').innerText()).trim(), (await p.locator('.page.in .detail-title').innerText()).trim(), kind, nm]);
+        await p.evaluate(() => closePage()); await p.waitForTimeout(400);
+      }
+      heads.forEach(([h, t, kind, nm]) => { eq(h, kind, kind + ' 머리 제목'); eq(t, nm, kind + ' 본문 제목'); });
+      const g = await p.evaluate(() => {
+        const S = (w, r) => ({ t: 'n', w, r });
+        return [compareDays([S(60, 10)], [S(60, 10), S(60, 10), S(60, 8)], 'wr'),   // 일찍 끝냄: 최고 같고 세트만 적음
+          compareDays([S(57.5, 8)], [S(60, 10), S(60, 9)], 'wr'),   // 최고가 떨어짐
+          compareDays([S(60, 11)], [S(60, 10), S(60, 10)], 'wr'),
+          compareDays([{ t: 'n', r: 12 }], [{ t: 'n', r: 12 }, { t: 'n', r: 10 }], 'r')];
+      });
+      eq(g, ['same', 'down', 'up', 'same'], '성장·유지·감소 판정');
+      const tons = await p.evaluate(() => [fmtTon(21910), fmtTon(45524.5), fmtTon(840)]);
+      eq(tons, ['21.9t', '45.5t', '840kg'], '톤 표기');
     });
     await check('운동 기록 상세 요약 카드는 2×2', async () => {
       if (!(await p.locator('[data-a="open-workout"]').count())) { await p.evaluate(() => moveWeek(-1)); await p.waitForTimeout(200); }
