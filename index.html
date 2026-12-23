@@ -569,7 +569,7 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 41;
+var APP_VERSION = 42;
 var APP_BUILD_DATE = '2026-12-23';
 
 var STORAGE_KEY = 'exercise-log-v1';
@@ -758,10 +758,13 @@ function growthKeys(sets, type) {
   else k = [sm(function (x) { return x.d || 0; }), mx(function (x) { return x.d || 0; }), sm(function (x) { return x.s || 0; })];
   return k;
 }
+var GROWTH_STRONG = { wr: [0, 1], r: [0, 2], t: [0], dt: [1] };   // growthKeys 중 '최고' 값 위치
 function compareDays(cur, prev, type) {
   if (!cur || !prev || !cur.some(isWork) || !prev.some(isWork)) return null;
   var a = growthKeys(cur, type), b = growthKeys(prev, type), up = false, down = false;
-  a.forEach(function (v, i) { if (v > b[i] + 1e-6) up = true; else if (v < b[i] - 1e-6) down = true; });
+  // 감소는 '강도'(최고 예상 1RM·최고 무게·최고 횟수 등)가 떨어졌을 때만 — 일찍 끝내 세트·볼륨만 줄어든 날은 유지
+  var strong = GROWTH_STRONG[type] || [0];
+  a.forEach(function (v, i) { if (v > b[i] + 1e-6) up = true; else if (v < b[i] - 1e-6 && strong.indexOf(i) >= 0) down = true; });
   return up ? 'up' : down ? 'down' : 'same';
 }
 // 이 시각 이전, 같은 헬스장 구간에서 이 종목을 한 날들 (오래된 순) — [{ t, sets }]
@@ -3917,7 +3920,7 @@ function historyTabHtml() {
     var wl = weekCursor ? '그 주' : '이번 주';
     h += '<div class="stat-grid two">' +
       '<div class="stat"><small>' + wl + ' 운동</small><b>' + sw.length + '회</b></div>' +
-      '<div class="stat"><small>' + wl + ' 볼륨</small><b>' + fmtVolBig(swVol) + '</b></div>' +
+      '<div class="stat"><small>' + wl + ' 볼륨</small><b>' + fmtTon(swVol).replace(/(t|kg)$/, '<i>$1</i>') + '</b></div>' +
       '<div class="stat"><small>' + wl + ' 시간</small><b>' + (swDur > 0 ? fmtDur(swDur) : '—') + '</b></div>' +
       '<div class="stat"><small>연속</small><b>' + sk.cur + '주</b><small>· 최장 ' + sk.best + '주</small></div></div>';
     h += dayChartHtml();
@@ -3995,10 +3998,12 @@ function weeklyChart() {
     var d = new Date(x.start);
     return '<span>' + (i % 3 === 0 || i === 11 ? (d.getMonth() + 1) + '/' + d.getDate() : '') + '</span>';
   }).join('');
-  return '<div class="bars-wrap"><div class="bars-max">' + fmtNum(max === 1 && !weeks.some(function (x) { return x.vol; }) ? 0 : max) + 'kg</div><div class="bars">' + bars + '</div><div class="bar-labels">' + labels + '</div></div>';
+  return '<div class="bars-wrap"><div class="bars-max">' + (max === 1 && !weeks.some(function (x) { return x.vol; }) ? '0kg' : fmtTon(max)) + '</div><div class="bars">' + bars + '</div><div class="bar-labels">' + labels + '</div></div>';
 }
 // ---------- 주간 막대 (요일별) — 옆으로 넘겨 주 단위 이동, 막대를 누르면 그날 기록으로 ----------
 var weekCursor = null;   // 보고 있는 주의 월요일 0시 (null이면 이번 주)
+// 통계 화면 볼륨은 한 단위로: 1톤 넘으면 소수 한 자리 t (막대 위 숫자와 같게)
+function fmtTon(v) { return v >= 1000 ? (Math.round(v / 100) / 10) + 't' : Math.round(v) + 'kg'; }
 function fmtVolShort(v) { return v >= 100000 ? Math.round(v / 1000) + 't' : v >= 1000 ? (Math.round(v / 100) / 10) + 't' : Math.round(v) + 'kg'; }
 function dayChartHtml() {
   var cur = weekStart(Date.now()), ws = weekCursor || cur, DAY = 86400000;
@@ -4019,7 +4024,7 @@ function dayChartHtml() {
     (end.getMonth() !== st.getMonth() ? (end.getMonth() + 1) + '월 ' : '') + end.getDate() + '일';
   var today = fmtDate(new Date());
   var h = '<div class="card week-card"><div class="cal-head"><button class="icon-btn" data-a="wk-prev" aria-label="지난주">' + icon('back', 18) + '</button>' +
-    '<div class="week-title"><b>' + range + '</b><small class="muted">' + (cnt ? cnt + '회 · ' + fmtNum(tot) + 'kg' : '기록 없음') + '</small></div>' +
+    '<div class="week-title"><b>' + range + '</b><small class="muted">' + (cnt ? cnt + '회 · ' + fmtTon(tot) : '기록 없음') + '</small></div>' +
     '<button class="icon-btn" data-a="wk-next" aria-label="다음 주"' + (ws >= cur ? ' disabled' : '') + '>' + icon('right', 18) + '</button></div>' +
     '<div class="dbars">';
   days.forEach(function (x) {
@@ -4453,8 +4458,9 @@ function openExerciseDetail(exId) {
     var ex = exById(exId);
     if (!ex) { el.innerHTML = pageHeader({ title: '종목' }) + '<div class="page-body"><p class="hint">삭제된 종목입니다.</p></div>'; return; }
     var hist = exerciseHistory(exId), type = ex.type;
-    var h = pageHeader({ title: ex.name, right: '<button class="icon-btn" data-x="menu" aria-label="메뉴">' + icon('more', 20) + '</button>' }) +
-      '<div class="page-body"><p class="meta">' + ex.muscle + ' · ' + TYPES[type] + (ex.uni ? ' · 한쪽씩 (볼륨 ×2)' : '') + '</p>';
+    // 다른 상세 화면(운동 기록·루틴)처럼 머리엔 화면 종류, 이름은 본문 큰 제목으로
+    var h = pageHeader({ title: '종목', right: '<button class="icon-btn" data-x="menu" aria-label="메뉴">' + icon('more', 20) + '</button>' }) +
+      '<div class="page-body"><h2 class="detail-title">' + esc(ex.name) + '</h2><p class="meta">' + ex.muscle + ' · ' + TYPES[type] + (ex.uni ? ' · 한쪽씩 (볼륨 ×2)' : '') + '</p>';
     var stl = stallCount(exId, Infinity, '');
     if (stl >= STALL_N) h += '<p class="stall-line">' + overloadChip('data-x="stall"', stl) + '<span>' + esc(stallMsg(stl)) + '</span></p>';
     // 헬스장 기준: 두 헬스장 기록이 다 있으면 위쪽 숫자·횟수별 최고 기록을 [지금 헬스장 | 전체]로 (기본 지금 헬스장). 그래프는 이동선과 함께 전체
