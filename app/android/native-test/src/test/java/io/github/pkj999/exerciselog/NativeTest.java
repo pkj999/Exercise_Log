@@ -314,4 +314,54 @@ public class NativeTest {
         for (Map.Entry<Long, String[]> e : FakeMedia.rows.entrySet()) if (e.getValue()[0].endsWith("12-20.json")) id20 = e.getKey();
         assertEquals("같은 날은 덮어씀(wt) — 내용이 섞이지 않아야", "{\"d\":\"again\"}", new String(Files.readAllBytes(FakeMedia.files.get(id20).toPath()), "UTF-8"));
     }
+
+    // ---- 휴식 끝 소리: 벨소리 모드(소리/진동/무음) × 소리 종류별로 실제로 소리·진동이 나는지 ----
+    String ring(int mode, String kind) throws Exception {
+        android.media.AudioManager au = (android.media.AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        au.setRingerMode(mode);
+        RestReceiver.prefs(c).edit().putString("soundKind", kind).commit();
+        android.net.Uri u = RestReceiver.soundUri(c);
+        if (u != null) org.robolectric.shadows.ShadowMediaPlayer.addMediaInfo(
+            org.robolectric.shadows.util.DataSource.toDataSource(c, u), new org.robolectric.shadows.ShadowMediaPlayer.MediaInfo(4000, 0));
+        AlarmPlayer.play(c, false);
+        java.lang.reflect.Field f = AlarmPlayer.class.getDeclaredField("player"); f.setAccessible(true);
+        boolean snd = f.get(null) != null;
+        android.os.Vibrator v = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+        boolean buzz = shadowOf(v).isVibrating();
+        AlarmPlayer.stop();
+        return (snd ? "소리" : "-") + "/" + (buzz ? "진동" : "-");
+    }
+
+    @Test
+    public void restEndSoundByRingerMode() throws Exception {
+        int N = android.media.AudioManager.RINGER_MODE_NORMAL, V = android.media.AudioManager.RINGER_MODE_VIBRATE, S = android.media.AudioManager.RINGER_MODE_SILENT;
+        assertEquals("소리 모드 · 기본 알림음", "소리/진동", ring(N, "default"));
+        assertEquals("진동 모드 · 기본 알림음 → 소리 안 남", "-/진동", ring(V, "default"));
+        assertEquals("무음 모드 · 기본 알림음 → 아무것도 안 남", "-/-", ring(S, "default"));
+        assertEquals("진동 모드 · 알람음 → 울림", "소리/진동", ring(V, "alarm"));
+        assertEquals("무음 모드 · 알람음 → 울림", "소리/진동", ring(S, "alarm"));
+        assertEquals("진동만", "-/진동", ring(N, "vibrate"));
+    }
+
+    @Test
+    public void restEndViaAlarmClockWithoutService() throws Exception {
+        // 서비스 없이(앱이 꺼져 있거나 서비스가 죽음) 알람 시계만으로 휴식 끝 — 수신기가 받으면 소리·알림이 나야 함
+        long end = now + 1000;   // 곧 끝나는 휴식 (fire는 끝 1.5초 전부터 받아 준다)
+        WorkoutCore.update(c, upd(now - 60000, end, 0, plan(0, 1, 90)));
+        assertEquals(end, nextFire());
+        android.media.AudioManager au = (android.media.AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        au.setRingerMode(android.media.AudioManager.RINGER_MODE_VIBRATE);
+        RestReceiver.prefs(c).edit().putString("soundKind", "alarm").commit();
+        org.robolectric.shadows.ShadowMediaPlayer.addMediaInfo(
+            org.robolectric.shadows.util.DataSource.toDataSource(c, RestReceiver.soundUri(c)), new org.robolectric.shadows.ShadowMediaPlayer.MediaInfo(4000, 0));
+        Intent fire = new Intent(c, WorkoutReceiver.class).setAction(WorkoutCore.A_FIRE);   // 알람 시계가 보내는 것과 같은 방송
+        WorkoutCore.act(c, WorkoutCore.A_FIRE);   // 수신기가 하는 일 (goAsync는 실제 방송에서만 되므로 그 안의 처리만)
+        java.lang.reflect.Field f = AlarmPlayer.class.getDeclaredField("player"); f.setAccessible(true);
+        assertNotNull("알람 시계로 깨어나 소리가 나야 함", f.get(null));
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        boolean shown = false;
+        for (Notification n : shadowOf(nm).getAllNotifications()) if ("휴식 끝!".equals(n.extras.getString(Notification.EXTRA_TITLE))) shown = true;
+        assertTrue("휴식 끝 알림", shown);
+        AlarmPlayer.stop();
+    }
 }
