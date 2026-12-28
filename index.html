@@ -569,8 +569,8 @@ svg { flex-shrink: 0; }
  * ========================================================================= */
 
 // 수정할 때마다 버전 +1, 날짜는 수정 반영일로 갱신 (설정 탭 하단에 표시). 2026-11-24 재설계 완료 시점부터 ver.1로 새로 시작
-var APP_VERSION = 42;
-var APP_BUILD_DATE = '2026-12-23';
+var APP_VERSION = 43;
+var APP_BUILD_DATE = '2026-12-28';
 
 var STORAGE_KEY = 'exercise-log-v1';
 var ACTIVE_KEY = 'exercise-log-active';
@@ -2604,7 +2604,8 @@ function nat(plugin, method, opts) {
   try { return Promise.resolve(Capacitor.nativePromise(plugin, method, opts || {})).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); }
 }
 var REST_NOTIF_ID = 7001, natExact = false, natAwake = false, natReady = false, natV2 = false, natV3 = false, natV4 = false, natV5 = false, natV6 = false;
-var natSound = null;   // 휴식 끝 소리 설정 {kind, title, insistent} — 폰(앱)에만 저장, 새 앱(v3)에서만
+var NAT_SOUND_PICKED = 'el-native-sound-picked';   // 휴식 끝 소리를 직접 고른 적이 있는지 (없으면 알람음으로 한 번 바꿈)
+var natSound = null, natSoundSwitching = false;   // 휴식 끝 소리 설정 {kind, title, insistent} — 폰(앱)에만 저장, 새 앱(v3)에서만
 function natInit() {
   if (!isNative() || natReady) return;
   natReady = true;
@@ -2613,7 +2614,20 @@ function natInit() {
   nat('RestTimer', 'state').then(function (r) {
     natV2 = !!(r && r.v >= 2); natV3 = !!(r && r.v >= 3); natV4 = !!(r && r.v >= 4); natV5 = !!(r && r.v >= 5); natV6 = !!(r && r.v >= 6); natApplyAction(r);
     if (natV4) nat('Workout', 'state').then(function (w) { natWoOn = !!(w && w.on); natWorkoutApply(w); natWorkoutSync(true); });
-    if (natV3) nat('RestTimer', 'getSound').then(function (x) { if (x) { natSound = x; if (currentTab === 'settings' && !pages.length) refreshTab(); } });
+    if (natV3) nat('RestTimer', 'getSound').then(function (x) {
+      if (!x || natSoundSwitching) return;   // 알람음으로 바꾸는 중에 먼저 보낸 읽기가 늦게 와서 되돌리지 않게
+      natSound = x;
+      // '기본 알림음'은 진동·무음 모드에서 소리가 안 난다(헬스장에선 대개 진동 모드라 휴식 끝을 못 들음).
+      // 직접 고른 적이 없으면 한 번만 '알람음'(무음·진동 모드에서도 울림)으로 바꿔 둔다 — 설정에서 언제든 되돌릴 수 있음
+      var picked = null; try { picked = localStorage.getItem(NAT_SOUND_PICKED); } catch (e) {}
+      if (!picked && x.kind === 'default') {
+        try { localStorage.setItem(NAT_SOUND_PICKED, 'auto'); } catch (e) {}
+        natSoundSwitching = true;
+        nat('RestTimer', 'setSound', { kind: 'alarm' }).then(function (y) { natSoundSwitching = false; if (y) natSound = y; if (currentTab === 'settings' && !pages.length) refreshTab(); });
+        return;
+      }
+      if (currentTab === 'settings' && !pages.length) refreshTab();
+    });
   }).then(natCheckExact).then(natEnsurePerm).then(function () { natCheckApk(); });
   // 앱을 나갈 때(홈 버튼·다른 앱): 홈 화면 위젯·바로가기를 지금 상태로, 못 올린 변경은 자동 백업에 맡긴다
   try { Capacitor.addListener('App', 'pause', natLeave); } catch (e) {}
@@ -2849,6 +2863,7 @@ function natSoundLabel() {
 function natPickSound() {
   var k = natSound ? natSound.kind : 'default';
   function set(kind) {
+    try { localStorage.setItem(NAT_SOUND_PICKED, 'user'); } catch (e) {}
     nat('RestTimer', 'setSound', { kind: kind }).then(function (x) {
       if (x) natSound = x;
       refreshTab();
@@ -2856,7 +2871,7 @@ function natPickSound() {
     });
   }
   actionSheet('휴식 끝 소리', [
-    { label: '기본 알림음', active: k === 'default', onClick: function () { set('default'); } },
+    { label: '기본 알림음 · 진동·무음 모드에선 소리 안 남', active: k === 'default', onClick: function () { set('default'); } },
     { label: '알람음 · 무음 모드에서도 울려요', active: k === 'alarm', onClick: function () { set('alarm'); } },
     { label: k === 'custom' && natSound.title ? '폰에 있는 소리 · ' + natSound.title : '폰에 있는 소리 고르기…', active: k === 'custom', onClick: function () { set('custom'); } },
     { label: '진동만', active: k === 'vibrate', onClick: function () { set('vibrate'); } },
@@ -4633,7 +4648,7 @@ function settingsTabHtml() {
     h += '<h2 class="sec-title">휴식 끝 폰 알람</h2><div class="card">' + notifyRow +
       (natV4 ? '<div class="row"><span class="list-main"><span class="row-label">운동 중 상단 알림</span><small>알림창·잠금화면에서 세트 완료, 휴식 −15초·+15초·건너뛰기 · 휴식 끝을 제시각에 울려요</small></span><button class="switch' + (ongoingOn() ? ' on' : '') + '" data-a="ongoing" aria-label="운동 중 상단 알림"></button></div>' : '') +
       (natV5 ? '<div class="row"><span class="list-main"><span class="row-label">잠금화면에서 크게 띄우기</span><small>화면이 꺼져 있으면 휴식 끝에 화면을 켜고 [30초 더 쉬기]를 크게 보여줘요 · 폰을 쓰는 중엔 배너로</small></span><button class="switch' + (fullOn() ? ' on' : '') + '" data-a="fullscreen" aria-label="잠금화면에서 크게 띄우기"></button></div>' : '') +
-      (natSound ? '<div class="row"><span class="list-main"><span class="row-label">알람 소리</span><small>' + esc(natSoundLabel()) + '</small></span><button class="btn btn-secondary btn-sm" data-a="rest-sound">바꾸기</button></div>' +
+      (natSound ? '<div class="row"><span class="list-main"><span class="row-label">알람 소리</span><small>' + esc(natSoundLabel()) + (natSound.kind === 'default' ? ' · 진동·무음 모드에선 진동만(무음은 아무것도 안 남)' : natSound.kind === 'alarm' ? ' · 진동·무음 모드에서도 울려요 (알람 볼륨)' : '') + '</small></span><button class="btn btn-secondary btn-sm" data-a="rest-sound">바꾸기</button></div>' +
         '<div class="row"><span class="list-main"><span class="row-label">끌 때까지 계속 울리기</span><small>앱을 만지거나 알림을 누를 때까지 되풀이해요</small></span><button class="switch' + (natSound.insistent ? ' on' : '') + '" data-a="rest-insist" aria-label="끌 때까지 계속 울리기"></button></div>' : '') +
       '<div class="row"><span class="list-main"><span class="row-label">알람 시험</span><small>5초 뒤에 실제 휴식 끝 알람이 울려요 · 화면을 꺼 두고 확인</small></span><button class="btn btn-secondary btn-sm" data-a="rest-test">시험</button></div></div>';
   }

@@ -612,13 +612,13 @@ let BASE = '';
     const rid0 = fixture.routines[0].id;
     await p.addInitScript((rid) => {
       window.__nat = []; window.__natL = {};
-      window.__natR = { 'RestTimer.state': { v: 3, actAt: 0 }, 'RestTimer.getSound': { kind: 'default', insistent: false, title: '' },
+      window.__natR = { 'RestTimer.state': { v: 3, actAt: 0 }, 'RestTimer.getSound': JSON.parse(sessionStorage.getItem('fake-sound') || 'null') || { kind: 'default', insistent: false, title: '' },   // 폰 설정은 새로고침해도 남음
         'LocalNotifications.checkPermissions': { display: 'granted' }, 'LocalNotifications.checkExactNotificationSetting': { exact_alarm: 'granted' },
         'App.getLaunchUrl': { url: 'exerciselog://start?r=' + rid } };
       window.Capacitor = { isNativePlatform: () => true, addListener: (pl, ev, cb) => { window.__natL[pl + '.' + ev] = cb; }, nativePromise: (pl, m, o) => {
         window.__nat.push([pl, m, JSON.parse(JSON.stringify(o || {}))]);
         const k = pl + '.' + m;
-        if (k === 'RestTimer.setSound') { const cur = window.__natR['RestTimer.getSound']; window.__natR['RestTimer.getSound'] = Object.assign({}, cur, o.kind ? { kind: o.kind } : {}, o.insistent != null ? { insistent: o.insistent } : {}); return Promise.resolve(window.__natR['RestTimer.getSound']); }
+        if (k === 'RestTimer.setSound') { const cur = window.__natR['RestTimer.getSound']; window.__natR['RestTimer.getSound'] = Object.assign({}, cur, o.kind ? { kind: o.kind } : {}, o.insistent != null ? { insistent: o.insistent } : {}); sessionStorage.setItem('fake-sound', JSON.stringify(window.__natR['RestTimer.getSound'])); return Promise.resolve(window.__natR['RestTimer.getSound']); }
         return Promise.resolve(window.__natR[k] || {});
       } };
     }, rid0);
@@ -655,7 +655,15 @@ let BASE = '';
     await check('안드로이드 앱 v3: 휴식 끝 소리 고르기 → 바꾼 뒤 들려줌, 계속 울리기 켜기', async () => {
       await tab(p, 'settings');
       assert(await p.locator('[data-a="rest-sound"]').count(), '휴식 끝 소리 설정이 없음');
-      assert((await p.locator('[data-a="rest-sound"]').locator('xpath=..').innerText()).includes('기본 알림음'), '지금 소리 이름이 안 보임');
+      // 직접 고른 적이 없으면 처음 한 번 '알람음'으로 바꿔 둔다 (기본 알림음은 진동·무음 모드에서 소리가 안 남)
+      eq(await p.evaluate(() => [natSound && natSound.kind, localStorage.getItem('el-native-sound-picked')]), ['alarm', 'auto'], '처음엔 알람음으로');
+      assert((await p.locator('[data-a="rest-sound"]').locator('xpath=..').innerText()).includes('알람음'), '지금 소리 이름이 안 보임');
+      // 사용자가 기본 알림음을 고르면 다시 열어도 그대로
+      await p.click('[data-a="rest-sound"]'); await p.waitForTimeout(250);
+      await p.locator('#sheet-box .sheet-item', { hasText: '기본 알림음' }).click(); await p.waitForTimeout(300);
+      await p.reload(); await p.waitForTimeout(900); await tab(p, 'settings');
+      eq(await p.evaluate(() => natSound && natSound.kind), 'default', '직접 고른 소리를 다시 바꿈');
+      assert((await p.locator('[data-a="rest-sound"]').locator('xpath=..').innerText()).includes('진동·무음 모드에선'), '기본 알림음 주의 문구가 없음');
       await p.evaluate(() => { window.__nat = []; });
       await p.click('[data-a="rest-sound"]'); await p.waitForTimeout(250);
       await p.locator('#sheet-box .sheet-item', { hasText: '알람음' }).click(); await p.waitForTimeout(300);
